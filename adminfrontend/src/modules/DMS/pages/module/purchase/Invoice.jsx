@@ -144,6 +144,8 @@ export default function PurchaseInvoice() {
   const [dispatchToOptions, setDispatchToOptions] = useState([]);
   // Which item row's dropdown is open (opened automatically after Payment Due Date)
   const [openItemIdx, setOpenItemIdx] = useState(null);
+  // Row whose Rate Selection (Souda) list is open - opened by code after the quantity is entered
+  const [openRateIdx, setOpenRateIdx] = useState(null);
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
@@ -153,6 +155,8 @@ export default function PurchaseInvoice() {
   const qtyInputRefs = useRef([]);
   // True while E-waybill Date simply follows LR Date; becomes false once the user types their own
   const ewaybillFollowsLrRef = useRef(true);
+  // Same for Invoice Date (and the Payment Due Date derived from it)
+  const invoiceFollowsLrRef = useRef(true);
   const vehicleSelectRef = useRef(null);
   const [vehicleDropdownOpen, setVehicleDropdownOpen] = useState(false);
   const ewaybillNoRef = useRef(null);
@@ -547,6 +551,14 @@ export default function PurchaseInvoice() {
     }
   };
 
+  // Focus a row's Rate Selection (Souda) and open its list so the user can just pick
+  const goToRateSelect = (rowIdx) => {
+    setTimeout(() => {
+      rateSelectRefs.current[rowIdx]?.focus();
+      setOpenRateIdx(rowIdx);
+    }, 30);
+  };
+
   const handleSupplierChange = async (supplierId) => {
     // Reset dependant fields with default dispatch_from: "Haldia"
     form.setFieldsValue({
@@ -556,6 +568,9 @@ export default function PurchaseInvoice() {
       lr_date: invoiceCreationMode === "by_contract" ? dayjs() : null,
       ...(invoiceCreationMode === "by_contract" && ewaybillFollowsLrRef.current
         ? { ewaybill_date: dayjs() }
+        : {}),
+      ...(invoiceCreationMode === "by_contract" && invoiceFollowsLrRef.current
+        ? { invoice_date: dayjs(), payment_due_date: dayjs().add(10, "day") }
         : {}),
       transport_name: "",
       place: "",
@@ -1574,6 +1589,9 @@ export default function PurchaseInvoice() {
       // ...and LR Date is today, with E-waybill Date following it
       lr_date: mode === "by_contract" ? dayjs() : undefined,
       ewaybill_date: mode === "by_contract" ? dayjs() : undefined,
+      // Invoice Date follows LR Date too; Payment Due Date is 10 days after it
+      invoice_date: mode === "by_contract" ? dayjs() : undefined,
+      payment_due_date: mode === "by_contract" ? dayjs().add(10, "day") : undefined,
       round_off_amount: 0,
       total_net_wt: 0,
       total_sgst: 0,
@@ -1614,7 +1632,9 @@ export default function PurchaseInvoice() {
     setCustomTransporterInput("");
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
+    setOpenRateIdx(null);
     ewaybillFollowsLrRef.current = true;
+    invoiceFollowsLrRef.current = true;
     setDispatchToOptions([]);
     if (mode === "by_contract") loadDispatchOptions("Haldia");
     setModalOpen(true);
@@ -1778,8 +1798,10 @@ export default function PurchaseInvoice() {
     setLrFileList([]);
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
-    // An existing invoice keeps its own E-waybill date; never overwrite it from LR Date
+    setOpenRateIdx(null);
+    // An existing invoice keeps its own E-waybill / Invoice dates; never overwrite them from LR Date
     ewaybillFollowsLrRef.current = false;
+    invoiceFollowsLrRef.current = false;
     setDispatchToOptions([]);
     if ((record.invoice_type || (record.loading_advice_id ? "with_flow" : "by_contract")) === "by_contract") {
       loadDispatchOptions(record.dispatch_from || "Haldia");
@@ -2434,7 +2456,7 @@ export default function PurchaseInvoice() {
   }, [processedTableData]);
 
   return (
-    <div>
+    <div style={{ minWidth: 0, maxWidth: "100%" }}>
       {/* SCOPED CSS FOR COMPACT ROWS & VEHICLE GREEN BORDER HIGHLIGHT */}
       <style>{`
         .ant-table-tbody > tr > td {
@@ -2466,7 +2488,7 @@ export default function PurchaseInvoice() {
       `}</style>
 
       {/* FILTER HEADER CARD */}
-      <Row justify="space-between" style={{ marginBottom: 16 }}>
+      <Row justify="space-between" gutter={[0, 8]} style={{ marginBottom: 16 }}>
         <Col>
           <Input
             placeholder="Search invoice no..."
@@ -2546,7 +2568,12 @@ export default function PurchaseInvoice() {
       </Row>
 
       {/* TABLE VIEW */}
-      <div className="border border-amber-300 rounded-lg p-3 shadow-md bg-white">
+      {/* The wide table scrolls INSIDE this card (contain: inline-size stops it from stretching the whole
+          page sideways, which pushed Search / Export / Add New off the right edge of the screen) */}
+      <div
+        className="border border-amber-300 rounded-lg p-3 shadow-md bg-white"
+        style={{ width: "100%", maxWidth: "100%", minWidth: 0, contain: "inline-size" }}
+      >
         <h2 className="text-lg font-semibold text-amber-700 mb-0">
           Purchase Invoices
         </h2>
@@ -2650,6 +2677,25 @@ export default function PurchaseInvoice() {
               ewaybillFollowsLrRef.current
             ) {
               form.setFieldsValue({ ewaybill_date: changedValues.lr_date });
+            }
+            // Invoice Date follows LR Date as well (and Payment Due Date = Invoice Date + 10 days),
+            // until the user picks their own Invoice Date
+            if ("invoice_date" in changedValues) {
+              invoiceFollowsLrRef.current = false;
+            }
+            if (
+              "lr_date" in changedValues &&
+              invoiceCreationMode === "by_contract" &&
+              !editingId &&
+              invoiceFollowsLrRef.current
+            ) {
+              const lrDate = parseApiDate(changedValues.lr_date);
+              if (lrDate && lrDate.isValid()) {
+                form.setFieldsValue({
+                  invoice_date: lrDate,
+                  payment_due_date: lrDate.add(10, "day"),
+                });
+              }
             }
             if (changedValues.invoice_date) {
               const invDate = parseApiDate(changedValues.invoice_date);
@@ -3012,17 +3058,20 @@ export default function PurchaseInvoice() {
                     placeholder="Enter E-waybill No"
                     // A complete 12 digit E-waybill number: go straight to the date. Done on key-up so the
                     // released key is not delivered to the date box (it may already hold a date).
+                    // Enter moves on when RELEASED: E-waybill Date is already filled, and a key-up that
+                    // lands on it would count as "date complete" and skip straight past it.
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.preventDefault();
+                    }}
                     onKeyUp={(e) => {
+                      if (e.key === "Enter") {
+                        ewaybillDateRef.current?.focus();
+                        return;
+                      }
                       if (
                         /^\d$/.test(e.key) &&
                         /^\d{12}$/.test(String(e.target.value).trim())
                       ) {
-                        ewaybillDateRef.current?.focus();
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
                         ewaybillDateRef.current?.focus();
                       }
                     }}
@@ -3068,19 +3117,18 @@ export default function PurchaseInvoice() {
                     ref={invoiceNoRef}
                     placeholder="Enter Invoice No"
                     // A complete 10 digit invoice number: go straight to the date (on key-up, see E-waybill No)
+                    // Enter also moves on when released: Invoice Date is already filled from LR Date
                     onKeyUp={(e) => {
                       if (
-                        /^\d$/.test(e.key) &&
-                        /^\d{10}$/.test(String(e.target.value).trim())
+                        e.key === "Enter" ||
+                        (/^\d$/.test(e.key) &&
+                          /^\d{10}$/.test(String(e.target.value).trim()))
                       ) {
                         invoiceDateRef.current?.focus();
                       }
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        invoiceDateRef.current?.focus();
-                      }
+                      if (e.key === "Enter") e.preventDefault();
                     }}
                   />
                 </Form.Item>
@@ -3115,7 +3163,15 @@ export default function PurchaseInvoice() {
                       }
                     }}
                     onTabComplete={() => {
-                      setTimeout(() => paymentDueDateRef.current?.focus(), 50);
+                      if (invoiceCreationMode === "by_contract") {
+                        // Payment Due Date fills itself (+10 days): straight into the first item, list open
+                        setTimeout(() => {
+                          itemSelectRefs.current[0]?.focus();
+                          setOpenItemIdx(0);
+                        }, 50);
+                      } else {
+                        setTimeout(() => paymentDueDateRef.current?.focus(), 50);
+                      }
                     }}
                   />
                 </Form.Item>
@@ -3406,9 +3462,14 @@ export default function PurchaseInvoice() {
                               }
                               precision={2}
                               ref={(el) => (qtyInputRefs.current[field.name] = el)}
-                              onPressEnter={() =>
-                                rateSelectRefs.current[field.name]?.focus()
-                              }
+                              // Quantity done (Enter or Tab): to the Rate Selection (Souda) with its list open
+                              onPressEnter={() => goToRateSelect(field.name)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Tab" && !e.shiftKey) {
+                                  e.preventDefault();
+                                  goToRateSelect(field.name);
+                                }
+                              }}
                               className="w-full border-amber-400! font-bold text-center text-gray-900 text-xs"
                               placeholder="Qty"
                               onChange={(val) =>
@@ -3491,6 +3552,10 @@ export default function PurchaseInvoice() {
                             <Select
                               ref={(el) =>
                                 (rateSelectRefs.current[field.name] = el)
+                              }
+                              open={openRateIdx === field.name}
+                              onDropdownVisibleChange={(open) =>
+                                setOpenRateIdx(open ? field.name : null)
                               }
                               placeholder="Select Rate"
                               className="w-full font-bold text-xs"
@@ -3835,14 +3900,22 @@ export default function PurchaseInvoice() {
                 {/* 4. Unit spacer */}
                 <div></div>
 
-                {/* 5. Total Net Wt (Ton) */}
+                {/* 5. Total Net Wt - kept in Ton in the form (and sent in Ton), shown in Kg like the rows above */}
                 <div>
-                  <Form.Item name="total_net_wt" style={{ marginBottom: 0 }}>
+                  <Form.Item
+                    name="total_net_wt"
+                    style={{ marginBottom: 0 }}
+                    getValueProps={(tonValue) => ({
+                      value:
+                        tonValue === null || tonValue === undefined || tonValue === ""
+                          ? 0
+                          : Number((Number(tonValue) * 1000).toFixed(3)),
+                    })}
+                  >
                     <InputNumber
                       disabled
-                      precision={3}
                       className="w-full bg-gray-100! font-bold text-center text-gray-900 text-xs"
-                      placeholder="0.000"
+                      placeholder="0"
                       style={{
                         width: "100%",
                         color: "#111827",
