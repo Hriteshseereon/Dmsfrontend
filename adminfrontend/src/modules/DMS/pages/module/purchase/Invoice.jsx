@@ -146,6 +146,8 @@ export default function PurchaseInvoice() {
   const [openItemIdx, setOpenItemIdx] = useState(null);
   // Row whose Rate Selection (Souda) list is open - opened by code after the quantity is entered
   const [openRateIdx, setOpenRateIdx] = useState(null);
+  // Transport Name list: opened by code when the cursor arrives from LR Date
+  const [transportOpen, setTransportOpen] = useState(false);
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
@@ -1633,6 +1635,7 @@ export default function PurchaseInvoice() {
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
     setOpenRateIdx(null);
+    setTransportOpen(false);
     ewaybillFollowsLrRef.current = true;
     invoiceFollowsLrRef.current = true;
     setDispatchToOptions([]);
@@ -1799,6 +1802,7 @@ export default function PurchaseInvoice() {
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
     setOpenRateIdx(null);
+    setTransportOpen(false);
     // An existing invoice keeps its own E-waybill / Invoice dates; never overwrite them from LR Date
     ewaybillFollowsLrRef.current = false;
     invoiceFollowsLrRef.current = false;
@@ -2857,7 +2861,11 @@ export default function PurchaseInvoice() {
                   <AppDatePicker
                     ref={lrDateRef}
                     onTabComplete={() => {
-                      setTimeout(() => transportSelectRef.current?.focus(), 50);
+                      // On to Transport Name with its list already open
+                      setTimeout(() => {
+                        transportSelectRef.current?.focus();
+                        setTransportOpen(true);
+                      }, 50);
                     }}
                     disabled={invoiceCreationMode !== "by_contract"}
                     placeholder={
@@ -2891,6 +2899,8 @@ export default function PurchaseInvoice() {
                   {invoiceCreationMode === "by_contract" ? (
                     <Select
                       ref={transportSelectRef}
+                      open={transportOpen}
+                      onDropdownVisibleChange={setTransportOpen}
                       placeholder="Select or Search Transporter"
                       showSearch
                       allowClear

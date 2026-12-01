@@ -25,7 +25,10 @@ export const getDispatchDistances = async () => {
   return res.data;
 };
 
-/** rows: [{ dispatch_from, dispatch_to, distance_km }] - a blank dispatch_from reuses the previous row's */
+/**
+ * rows: [{ dispatch_from, dispatch_from_pincode, dispatch_to, dispatch_to_pincode, distance_km }]
+ * - a blank dispatch_from (and its pincode) reuses the previous row's
+ */
 export const addDispatchDistanceRows = async (rows) => {
   // Every row carries the organisation: the serializer's unique (organisation, from, to) check treats it
   // as required and rejects the row with "organisation: This field is required." when it is missing.
@@ -62,13 +65,29 @@ export const getDispatchToOptions = async (dispatchFrom) => {
   return res.data?.options || [];
 };
 
-/** Resolves to the distance in km (number) or null when the route is not in the master */
-export const lookupDispatchDistance = async (dispatchFrom, dispatchTo) => {
+/**
+ * Looks one route up in the master. Resolves to
+ *   { distance_km, dispatch_from_pincode, dispatch_to_pincode }
+ * or null when the route is not in the master. A pincode the master does not hold comes back as "".
+ */
+export const lookupDispatchRoute = async (dispatchFrom, dispatchTo) => {
   const res = await api.get(`${BASE}lookup-distance/`, {
     params: { ...orgParams(), dispatch_from: dispatchFrom, dispatch_to: dispatchTo },
   });
   const d = res.data;
-  return d?.found && d.distance_km !== null && d.distance_km !== undefined
-    ? Number(d.distance_km)
-    : null;
+  if (!d?.found) return null;
+  return {
+    distance_km:
+      d.distance_km !== null && d.distance_km !== undefined ? Number(d.distance_km) : null,
+    dispatch_from_pincode: String(d.dispatch_from_pincode ?? d.dispatch_from_zipcode ?? ""),
+    dispatch_to_pincode: String(
+      d.dispatch_to_pincode ?? d.ship_to_pincode ?? d.dispatch_to_zipcode ?? "",
+    ),
+  };
+};
+
+/** Resolves to the distance in km (number) or null when the route is not in the master */
+export const lookupDispatchDistance = async (dispatchFrom, dispatchTo) => {
+  const route = await lookupDispatchRoute(dispatchFrom, dispatchTo);
+  return route?.distance_km ?? null;
 };
