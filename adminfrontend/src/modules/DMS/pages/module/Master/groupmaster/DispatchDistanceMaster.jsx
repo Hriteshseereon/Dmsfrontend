@@ -37,18 +37,25 @@ const toList = (res) => {
   return [];
 };
 
-const emptyRow = (dispatchFrom = "") => ({
+const emptyRow = (dispatchFrom = "", dispatchFromPincode = "") => ({
   dispatch_from: dispatchFrom,
+  dispatch_from_pincode: dispatchFromPincode,
   dispatch_to: "",
+  dispatch_to_pincode: "",
   distance_km: undefined,
 });
 
+const PINCODE_RULE = { pattern: /^\d{6}$/, message: "6 digit pincode" };
+const ADD_GRID = "1fr 110px 1fr 110px 130px 32px";
+const placeKey = (name) => String(name || "").trim().toLowerCase();
+
 /**
- * Dispatch Distance Master: routes (dispatch from -> dispatch to) with the distance in km.
- * Purchase invoice entry reads these to fill the Dispatch From / Dispatch To dropdowns and the distance.
+ * Dispatch Distance Master: routes (dispatch from -> dispatch to) with both pincodes and the distance in km.
+ * Purchase and sale invoice entry read these to fill the Dispatch From / Dispatch To dropdowns, the
+ * pincodes and the distance.
  *
- * Adding works row by row: row 1 asks for all three values, every next row starts with the previous
- * row's "Dispatch From", so usually only "Dispatch To" and the distance need typing.
+ * Adding works row by row: row 1 asks for everything, every next row starts with the previous row's
+ * "Dispatch From" and its pincode, so usually only "Dispatch To", its pincode and the distance need typing.
  */
 export default function DispatchDistanceMaster() {
   const [rows, setRows] = useState([]);
@@ -60,7 +67,7 @@ export default function DispatchDistanceMaster() {
   const [addOpen, setAddOpen] = useState(false);
   const [editingRow, setEditingRow] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  // Last seen "Dispatch From" values of the add form, to know which later rows were following the edited one
+  // Last seen "Dispatch From" (+ pincode) of every add-form row, to know which later rows were following the edited one
   const prevFromsRef = useRef([]);
 
   const fetchAll = useCallback(async () => {
@@ -87,26 +94,42 @@ export default function DispatchDistanceMaster() {
     [rows],
   );
 
+  // Pincode already saved for a place (as a start or a destination), so a known place fills its own pincode
+  const pincodeByPlace = useMemo(() => {
+    const map = {};
+    rows.forEach((r) => {
+      if (r.dispatch_to && r.dispatch_to_pincode) map[placeKey(r.dispatch_to)] = r.dispatch_to_pincode;
+    });
+    rows.forEach((r) => {
+      if (r.dispatch_from && r.dispatch_from_pincode) map[placeKey(r.dispatch_from)] = r.dispatch_from_pincode;
+    });
+    return map;
+  }, [rows]);
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return rows;
-    return rows.filter(
-      (r) =>
-        String(r.dispatch_from || "").toLowerCase().includes(q) ||
-        String(r.dispatch_to || "").toLowerCase().includes(q),
+    return rows.filter((r) =>
+      [r.dispatch_from, r.dispatch_to, r.dispatch_from_pincode, r.dispatch_to_pincode].some((v) =>
+        String(v || "").toLowerCase().includes(q),
+      ),
     );
   }, [rows, search]);
 
   /* ---------------- add (many rows) ---------------- */
   const openAdd = async () => {
     let defaultFrom = "";
+    let defaultPin = "";
     try {
-      defaultFrom = (await getDefaultDispatchFrom()) || "";
+      const d = await getDefaultDispatchFrom();
+      defaultFrom = d?.dispatch_from || "";
+      defaultPin = d?.dispatch_from_pincode || "";
     } catch {
       /* the first row can simply be typed */
     }
-    addForm.setFieldsValue({ routes: [emptyRow(defaultFrom)] });
-    prevFromsRef.current = [defaultFrom];
+    defaultPin = defaultPin || pincodeByPlace[placeKey(defaultFrom)] || "";
+    addForm.setFieldsValue({ routes: [emptyRow(defaultFrom, defaultPin)] });
+    prevFromsRef.current = [{ from: defaultFrom, pin: defaultPin }];
     setAddOpen(true);
   };
 
@@ -115,30 +138,72 @@ export default function DispatchDistanceMaster() {
     addForm.resetFields();
   };
 
-  // Editing a row's "Dispatch From" carries it to the rows below that still held the old value
-  const handleAddValuesChange = (_, all) => {
+  const snapshotFroms = (routes) =>
+    routes.map((r) => ({ from: r?.dispatch_from || "", pin: r?.dispatch_from_pincode || "" }));
+
+  // Editing a row's "Dispatch From" (or its pincode) carries it to the rows below that still held the old value.
+  // A place that is already in the master also fills its own pincode.
+  const handleAddValuesChange = (changed, all) => {
     const routes = all.routes || [];
     const prev = prevFromsRef.current;
-    const changedAt = routes.findIndex((r, i) => (r?.dispatch_from || "") !== (prev[i] || ""));
-    if (changedAt >= 0 && routes.length > changedAt + 1) {
-      const oldValue = prev[changedAt] || "";
-      const newValue = routes[changedAt]?.dispatch_from || "";
-      const next = routes.map((r, i) =>
-        i > changedAt && (r?.dispatch_from || "") === oldValue
-          ? { ...r, dispatch_from: newValue }
-          : r,
-      );
-      addForm.setFieldsValue({ routes: next });
-      prevFromsRef.current = next.map((r) => r?.dispatch_from || "");
+    // A row was added or removed: just re-learn the rows, nothing was edited
+    if (routes.length !== prev.length) {
+      prevFromsRef.current = snapshotFroms(routes);
       return;
     }
-    prevFromsRef.current = routes.map((r) => r?.dispatch_from || "");
+    const at = routes.findIndex(
+      (r, i) =>
+        (r?.dispatch_from || "") !== (prev[i]?.from || "") ||
+        (r?.dispatch_from_pincode || "") !== (prev[i]?.pin || ""),
+    );
+
+    let next = routes;
+    let touched = false;
+
+    if (at >= 0) {
+      const old = prev[at] || { from: "", pin: "" };
+      const cur = routes[at] || {};
+      const fromChanged = (cur.dispatch_from || "") !== old.from;
+      const newFrom = cur.dispatch_from || "";
+      // A new start place takes its saved pincode, or none (the old pincode belonged to the old place)
+      const newPin = fromChanged
+        ? pincodeByPlace[placeKey(newFrom)] || ""
+        : cur.dispatch_from_pincode || "";
+
+      next = routes.map((r, i) => {
+        if (i === at) return { ...r, dispatch_from: newFrom, dispatch_from_pincode: newPin };
+        if (i > at && (r?.dispatch_from || "") === (fromChanged ? old.from : newFrom)) {
+          return { ...r, dispatch_from: newFrom, dispatch_from_pincode: newPin };
+        }
+        return r;
+      });
+      touched = true;
+    }
+
+    // A destination that is already in the master fills its own pincode (only while the box is still empty)
+    const changedRoutes = changed?.routes;
+    if (Array.isArray(changedRoutes)) {
+      changedRoutes.forEach((c, i) => {
+        if (c && "dispatch_to" in c && !next[i]?.dispatch_to_pincode) {
+          const known = pincodeByPlace[placeKey(c.dispatch_to)];
+          if (known) {
+            next = next.map((r, j) => (j === i ? { ...r, dispatch_to_pincode: known } : r));
+            touched = true;
+          }
+        }
+      });
+    }
+
+    if (touched) addForm.setFieldsValue({ routes: next });
+    prevFromsRef.current = snapshotFroms(next);
   };
 
   const handleAddSubmit = async (values) => {
     const routes = (values.routes || []).map((r) => ({
       dispatch_from: String(r.dispatch_from || "").trim(),
+      dispatch_from_pincode: String(r.dispatch_from_pincode || "").trim(),
       dispatch_to: String(r.dispatch_to || "").trim(),
+      dispatch_to_pincode: String(r.dispatch_to_pincode || "").trim(),
       distance_km: r.distance_km,
     }));
     setSubmitting(true);
@@ -159,7 +224,9 @@ export default function DispatchDistanceMaster() {
     setEditingRow(record);
     editForm.setFieldsValue({
       dispatch_from: record.dispatch_from,
+      dispatch_from_pincode: record.dispatch_from_pincode || "",
       dispatch_to: record.dispatch_to,
+      dispatch_to_pincode: record.dispatch_to_pincode || "",
       distance_km: Number(record.distance_km),
       is_active: record.is_active !== false,
     });
@@ -175,7 +242,14 @@ export default function DispatchDistanceMaster() {
     try {
       await updateDispatchDistance(editingRow.id, {
         dispatch_from: String(values.dispatch_from || "").trim(),
+        // Older routes may have no pincode yet: a blank box leaves the saved value alone
+        ...(String(values.dispatch_from_pincode || "").trim()
+          ? { dispatch_from_pincode: String(values.dispatch_from_pincode).trim() }
+          : {}),
         dispatch_to: String(values.dispatch_to || "").trim(),
+        ...(String(values.dispatch_to_pincode || "").trim()
+          ? { dispatch_to_pincode: String(values.dispatch_to_pincode).trim() }
+          : {}),
         distance_km: values.distance_km,
         is_active: values.is_active,
       });
@@ -213,10 +287,20 @@ export default function DispatchDistanceMaster() {
       render: (t) => <span className="font-semibold text-amber-900">{t}</span>,
     },
     {
+      title: <span className="text-amber-700 font-semibold">From Pincode</span>,
+      dataIndex: "dispatch_from_pincode",
+      render: (t) => t || <span className="text-gray-400">-</span>,
+    },
+    {
       title: <span className="text-amber-700 font-semibold">Dispatch To</span>,
       dataIndex: "dispatch_to",
       sorter: (a, b) => String(a.dispatch_to).localeCompare(String(b.dispatch_to)),
       render: (t) => <span className="text-amber-800">{t}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">To Pincode</span>,
+      dataIndex: "dispatch_to_pincode",
+      render: (t) => t || <span className="text-gray-400">-</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Distance (KM)</span>,
@@ -266,7 +350,7 @@ export default function DispatchDistanceMaster() {
           <Input
             allowClear
             prefix={<SearchOutlined className="text-amber-500" />}
-            placeholder="Search dispatch from / to"
+            placeholder="Search place / pincode"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-64 border-amber-300!"
@@ -308,7 +392,7 @@ export default function DispatchDistanceMaster() {
         open={addOpen}
         onCancel={closeAdd}
         footer={null}
-        width={760}
+        width={980}
         destroyOnClose
       >
         <Form
@@ -321,10 +405,12 @@ export default function DispatchDistanceMaster() {
           <Card bordered className="border-amber-300">
             <div
               className="grid gap-2 mb-1 text-xs font-bold text-amber-800"
-              style={{ gridTemplateColumns: "1fr 1fr 150px 32px" }}
+              style={{ gridTemplateColumns: ADD_GRID }}
             >
               <div>Dispatch From</div>
+              <div>From Pincode</div>
               <div>Dispatch To</div>
+              <div>To Pincode</div>
               <div>Distance (KM)</div>
               <div />
             </div>
@@ -336,7 +422,7 @@ export default function DispatchDistanceMaster() {
                     <div
                       key={field.key}
                       className="grid gap-2 items-start"
-                      style={{ gridTemplateColumns: "1fr 1fr 150px 32px" }}
+                      style={{ gridTemplateColumns: ADD_GRID }}
                     >
                       <Form.Item
                         name={[field.name, "dispatch_from"]}
@@ -352,11 +438,25 @@ export default function DispatchDistanceMaster() {
                         />
                       </Form.Item>
                       <Form.Item
+                        name={[field.name, "dispatch_from_pincode"]}
+                        rules={[{ required: true, message: "Required" }, PINCODE_RULE]}
+                        className="!mb-2"
+                      >
+                        <Input placeholder="721602" maxLength={6} inputMode="numeric" />
+                      </Form.Item>
+                      <Form.Item
                         name={[field.name, "dispatch_to"]}
                         rules={[{ required: true, whitespace: true, message: "Required" }]}
                         className="!mb-2"
                       >
                         <Input placeholder="e.g. Kolkata" />
+                      </Form.Item>
+                      <Form.Item
+                        name={[field.name, "dispatch_to_pincode"]}
+                        rules={[{ required: true, message: "Required" }, PINCODE_RULE]}
+                        className="!mb-2"
+                      >
+                        <Input placeholder="700001" maxLength={6} inputMode="numeric" />
                       </Form.Item>
                       <Form.Item
                         name={[field.name, "distance_km"]}
@@ -379,8 +479,9 @@ export default function DispatchDistanceMaster() {
                     icon={<PlusOutlined />}
                     onClick={() => {
                       const routes = addForm.getFieldValue("routes") || [];
-                      // Same "Dispatch From" as the row above; only the destination and distance are new
-                      add(emptyRow(routes[routes.length - 1]?.dispatch_from || ""));
+                      // Same "Dispatch From" (and pincode) as the row above; only the destination and distance are new
+                      const last = routes[routes.length - 1] || {};
+                      add(emptyRow(last.dispatch_from || "", last.dispatch_from_pincode || ""));
                     }}
                     className="border-amber-400! text-amber-700! font-semibold"
                   >
@@ -430,12 +531,28 @@ export default function DispatchDistanceMaster() {
               />
             </Form.Item>
             <Form.Item
+              name="dispatch_from_pincode"
+              label="From Pincode"
+              rules={[PINCODE_RULE]}
+              className="!mb-3"
+            >
+              <Input maxLength={6} inputMode="numeric" placeholder="6 digit pincode" />
+            </Form.Item>
+            <Form.Item
               name="dispatch_to"
               label="Dispatch To"
               rules={[{ required: true, whitespace: true, message: "Please enter dispatch to" }]}
               className="!mb-3"
             >
               <Input />
+            </Form.Item>
+            <Form.Item
+              name="dispatch_to_pincode"
+              label="To Pincode"
+              rules={[PINCODE_RULE]}
+              className="!mb-3"
+            >
+              <Input maxLength={6} inputMode="numeric" placeholder="6 digit pincode" />
             </Form.Item>
             <Form.Item
               name="distance_km"

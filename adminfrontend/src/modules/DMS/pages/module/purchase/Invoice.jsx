@@ -63,7 +63,7 @@ import useSessionStore from "../../../../../store/sessionStore";
 import {
   getDispatchFromOptions,
   getDispatchToOptions,
-  lookupDispatchDistance,
+  lookupDispatchRoute,
 } from "../../../../../api/dispatchdistance";
 import PurchaseTdsPanel from "./PurchaseTdsPanel";
 
@@ -146,6 +146,8 @@ export default function PurchaseInvoice() {
   const [openItemIdx, setOpenItemIdx] = useState(null);
   // Row whose Rate Selection (Souda) list is open - opened by code after the quantity is entered
   const [openRateIdx, setOpenRateIdx] = useState(null);
+  // Transport Name list: opened by code when the cursor arrives from LR Date
+  const [transportOpen, setTransportOpen] = useState(false);
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
@@ -516,7 +518,12 @@ export default function PurchaseInvoice() {
 
   const handleDispatchFromChange = async (dispatchFrom) => {
     // A different start place means the old destination / distance no longer apply
-    form.setFieldsValue({ ship_to: undefined, distance_km: undefined });
+    form.setFieldsValue({
+      ship_to: undefined,
+      distance_km: undefined,
+      dispatch_from_pincode: undefined,
+      ship_to_pincode: undefined,
+    });
     setDispatchToOptions([]);
     if (!dispatchFrom) return;
     try {
@@ -527,11 +534,16 @@ export default function PurchaseInvoice() {
   };
 
   const handleDispatchToChange = async (dispatchTo) => {
-    form.setFieldsValue({ distance_km: undefined });
+    form.setFieldsValue({
+      distance_km: undefined,
+      dispatch_from_pincode: undefined,
+      ship_to_pincode: undefined,
+    });
     const dispatchFrom = form.getFieldValue("dispatch_from");
     if (!dispatchFrom || !dispatchTo) return;
     try {
-      const km = await lookupDispatchDistance(dispatchFrom, dispatchTo);
+      const route = await lookupDispatchRoute(dispatchFrom, dispatchTo);
+      const km = route ? route.distance_km : null;
       // The user may have changed the places while the lookup was running
       if (
         form.getFieldValue("dispatch_from") !== dispatchFrom ||
@@ -539,13 +551,17 @@ export default function PurchaseInvoice() {
       ) {
         return;
       }
-      if (km === null) {
+      if (!route) {
         message.warning(
           `No distance found for ${dispatchFrom} to ${dispatchTo}. Add it in Master Data > Group Master > Distance Master.`,
         );
-      } else {
-        form.setFieldsValue({ distance_km: km });
+        return;
       }
+      form.setFieldsValue({
+        ...(km !== null ? { distance_km: km } : {}),
+        dispatch_from_pincode: route.dispatch_from_pincode,
+        ship_to_pincode: route.dispatch_to_pincode,
+      });
     } catch (error) {
       console.warn("Could not look up distance:", error);
     }
@@ -1633,6 +1649,7 @@ export default function PurchaseInvoice() {
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
     setOpenRateIdx(null);
+    setTransportOpen(false);
     ewaybillFollowsLrRef.current = true;
     invoiceFollowsLrRef.current = true;
     setDispatchToOptions([]);
@@ -1770,6 +1787,8 @@ export default function PurchaseInvoice() {
       payment_due_date: parseApiDate(record.payment_due_date),
       dispatch_from: record.dispatch_from || "Haldia",
       ship_to: record.ship_to || "",
+      dispatch_from_pincode: record.dispatch_from_pincode || undefined,
+      ship_to_pincode: record.ship_to_pincode || record.dispatch_to_pincode || undefined,
       distance_km:
         record.distance_km !== null && record.distance_km !== undefined && record.distance_km !== ""
           ? Number(record.distance_km)
@@ -1799,6 +1818,7 @@ export default function PurchaseInvoice() {
     setVehicleDropdownOpen(false);
     setOpenItemIdx(null);
     setOpenRateIdx(null);
+    setTransportOpen(false);
     // An existing invoice keeps its own E-waybill / Invoice dates; never overwrite them from LR Date
     ewaybillFollowsLrRef.current = false;
     invoiceFollowsLrRef.current = false;
@@ -1941,6 +1961,16 @@ export default function PurchaseInvoice() {
         values.distance_km !== null &&
         values.distance_km !== undefined
           ? { distance_km: values.distance_km }
+          : {}),
+        ...(invoiceCreationMode === "by_contract" && values.dispatch_from_pincode
+          ? { dispatch_from_pincode: values.dispatch_from_pincode }
+          : {}),
+        // The destination pincode goes under both names the backend knows (dispatch_to_* and ship_to_*)
+        ...(invoiceCreationMode === "by_contract" && values.ship_to_pincode
+          ? {
+              dispatch_to_pincode: values.ship_to_pincode,
+              ship_to_pincode: values.ship_to_pincode,
+            }
           : {}),
         gross_weight: Number(values.gross_weight || 0),
         total_gross_weight: Number(values.gross_weight || 0),
@@ -2857,7 +2887,11 @@ export default function PurchaseInvoice() {
                   <AppDatePicker
                     ref={lrDateRef}
                     onTabComplete={() => {
-                      setTimeout(() => transportSelectRef.current?.focus(), 50);
+                      // On to Transport Name with its list already open
+                      setTimeout(() => {
+                        transportSelectRef.current?.focus();
+                        setTransportOpen(true);
+                      }, 50);
                     }}
                     disabled={invoiceCreationMode !== "by_contract"}
                     placeholder={
@@ -2891,6 +2925,8 @@ export default function PurchaseInvoice() {
                   {invoiceCreationMode === "by_contract" ? (
                     <Select
                       ref={transportSelectRef}
+                      open={transportOpen}
+                      onDropdownVisibleChange={setTransportOpen}
                       placeholder="Select or Search Transporter"
                       showSearch
                       allowClear
@@ -4085,6 +4121,22 @@ export default function PurchaseInvoice() {
                   )}
                 </Form.Item>
               </Col>
+              {invoiceCreationMode === "by_contract" && (
+                <Col span={2}>
+                  <Form.Item
+                    label={<span className="text-amber-700 font-semibold text-xs">From Pincode</span>}
+                    name="dispatch_from_pincode"
+                  >
+                    <Input
+                      placeholder="Auto"
+                      maxLength={6}
+                      inputMode="numeric"
+                      className="font-semibold text-xs border-amber-300!"
+                      style={{ height: "32px" }}
+                    />
+                  </Form.Item>
+                </Col>
+              )}
               <Col span={invoiceCreationMode === "by_contract" ? 3 : 4}>
                 <Form.Item
                   label={<span className="text-amber-700 font-semibold text-xs">Ship To</span>}
@@ -4107,6 +4159,22 @@ export default function PurchaseInvoice() {
               {invoiceCreationMode === "by_contract" && (
                 <Col span={2}>
                   <Form.Item
+                    label={<span className="text-amber-700 font-semibold text-xs">Ship To Pincode</span>}
+                    name="ship_to_pincode"
+                  >
+                    <Input
+                      placeholder="Auto"
+                      maxLength={6}
+                      inputMode="numeric"
+                      className="font-semibold text-xs border-amber-300!"
+                      style={{ height: "32px" }}
+                    />
+                  </Form.Item>
+                </Col>
+              )}
+              {invoiceCreationMode === "by_contract" && (
+                <Col span={2}>
+                  <Form.Item
                     label={<span className="text-amber-700 font-semibold text-xs">Distance (KM)</span>}
                     name="distance_km"
                   >
@@ -4120,7 +4188,7 @@ export default function PurchaseInvoice() {
                   </Form.Item>
                 </Col>
               )}
-              <Col span={4}>
+              <Col span={invoiceCreationMode === "by_contract" ? 2 : 4}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">
@@ -4187,7 +4255,7 @@ export default function PurchaseInvoice() {
                   </div>
                 </Form.Item>
               </Col>
-              <Col span={4}>
+              <Col span={invoiceCreationMode === "by_contract" ? 2 : 4}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">
@@ -4457,11 +4525,19 @@ export default function PurchaseInvoice() {
                 <Text type="secondary">Despatch From: </Text>
                 <div className="font-medium">
                   {viewRecord.dispatch_from || "-"}
+                  {viewRecord.dispatch_from_pincode
+                    ? ` (${viewRecord.dispatch_from_pincode})`
+                    : ""}
                 </div>
               </Col>
               <Col span={5}>
                 <Text type="secondary">Ship To: </Text>
-                <div className="font-medium">{viewRecord.ship_to || "-"}</div>
+                <div className="font-medium">
+                  {viewRecord.ship_to || "-"}
+                  {viewRecord.ship_to_pincode || viewRecord.dispatch_to_pincode
+                    ? ` (${viewRecord.ship_to_pincode || viewRecord.dispatch_to_pincode})`
+                    : ""}
+                </div>
               </Col>
               <Col span={3}>
                 <Text type="secondary">Total Qty: </Text>
