@@ -48,9 +48,12 @@ export const deleteDispatchDistance = async (id) => {
   return res.data;
 };
 
+/** { dispatch_from, dispatch_from_pincode } of the latest saved route, or null when there is none yet */
 export const getDefaultDispatchFrom = async () => {
   const res = await api.get(`${BASE}default-dispatch-from/`, { params: orgParams() });
-  return res.data?.dispatch_from ?? null;
+  const d = res.data;
+  if (!d?.dispatch_from) return null;
+  return { dispatch_from: d.dispatch_from, dispatch_from_pincode: d.dispatch_from_pincode || "" };
 };
 
 export const getDispatchFromOptions = async () => {

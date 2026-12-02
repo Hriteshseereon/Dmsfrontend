@@ -119,12 +119,15 @@ export default function DispatchDistanceMaster() {
   /* ---------------- add (many rows) ---------------- */
   const openAdd = async () => {
     let defaultFrom = "";
+    let defaultPin = "";
     try {
-      defaultFrom = (await getDefaultDispatchFrom()) || "";
+      const d = await getDefaultDispatchFrom();
+      defaultFrom = d?.dispatch_from || "";
+      defaultPin = d?.dispatch_from_pincode || "";
     } catch {
       /* the first row can simply be typed */
     }
-    const defaultPin = pincodeByPlace[placeKey(defaultFrom)] || "";
+    defaultPin = defaultPin || pincodeByPlace[placeKey(defaultFrom)] || "";
     addForm.setFieldsValue({ routes: [emptyRow(defaultFrom, defaultPin)] });
     prevFromsRef.current = [{ from: defaultFrom, pin: defaultPin }];
     setAddOpen(true);
