@@ -106,6 +106,46 @@ const withNoWrap = (cols) =>
 const LR_PREFIX = "SR/HLD/";
 const LR_PREFIX_LOWER = LR_PREFIX.toLowerCase();
 
+// Item weights are held in Ton. 6 decimals keeps the grams while calculating (shown in Kg as 0.000);
+// the server columns accept only 3 Ton decimals, so the payload is rounded to that.
+const NET_WT_CALC_DECIMALS = 6;
+const NET_WT_SAVE_DECIMALS = 3;
+const roundTon = (value, decimals = NET_WT_CALC_DECIMALS) =>
+  Number(Number(value || 0).toFixed(decimals));
+const tonToKgText = (ton) =>
+  ton === null || ton === undefined || ton === "" ? "" : (Number(ton) * 1000).toFixed(3);
+
+// The server fails on a save whose request is above 2.5 MB, so Invoice Copy and LR Copy together must
+// stay below it (the small margin is for the rest of the form)
+const MAX_UPLOAD_TOTAL_BYTES = 2.4 * 1024 * 1024;
+const toMbText = (bytes) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+const checkUploadSize = (file, otherFile) => {
+  const total = file.size + (otherFile?.size || 0);
+  if (total <= MAX_UPLOAD_TOTAL_BYTES) return true;
+  message.error(
+    file.size > MAX_UPLOAD_TOTAL_BYTES
+      ? `File is too large (${toMbText(file.size)}). Maximum allowed is 2.4 MB.`
+      : `Invoice Copy and LR Copy together must be under 2.4 MB (selected: ${toMbText(total)}).`,
+  );
+  return false;
+};
+
+// An invoice counts as "uploaded" only when its copy file really exists
+const hasInvoiceCopy = (inv) => Boolean(inv.invoice_copy_url || inv.invoice_copy || inv.file);
+// Invoices of the same supplier under the same LR No belong together; null when there is no LR No
+const lrGroupKey = (inv) => {
+  const lr = String(inv.lr_no || "").trim().toLowerCase();
+  if (!lr || lr === "-" || lr === LR_PREFIX_LOWER) return null;
+  const supplier = String(inv.supplier_name || inv.vendor_name || inv.vendor || "")
+    .trim()
+    .toLowerCase();
+  return `${supplier}___${lr}`;
+};
+const countInvoiceCopies = (invoices) => {
+  const uploaded = invoices.filter(hasInvoiceCopy).length;
+  return { uploaded, pending: invoices.length - uploaded };
+};
+
 export default function PurchaseInvoice() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -243,13 +283,7 @@ export default function PurchaseInvoice() {
       String(inv.ewaybill_no).toLowerCase() !== "pending",
     );
     const hasEwaybillDate = Boolean(inv.ewaybill_date);
-    const hasDoc = Boolean(
-      inv.invoice_upload_status === "Uploaded" ||
-      inv.invoice_copy_url ||
-      inv.invoice_copy ||
-      inv.file,
-    );
-    return hasEwaybillNo && hasEwaybillDate && hasDoc;
+    return hasEwaybillNo && hasEwaybillDate && hasInvoiceCopy(inv);
   };
 
   // Grouping and merging logic:
@@ -321,7 +355,7 @@ export default function PurchaseInvoice() {
           lr_date: group.lr_date,
           transport_name: group.transport_name,
           vehicle_no: group.vehicle_no,
-          ewaybill_no: group.items.every((i) => i.ewaybill_no) ? "All Uploaded" : "Uploaded",
+          ewaybill_no: group.items.every((i) => i.ewaybill_no) ? "All Updated" : "Updated",
           ewaybill_date: group.items[0]?.ewaybill_date || null,
           invoice_no: `${group.items.length} Invoices`,
           invoice_date: group.items[0]?.invoice_date || null,
@@ -345,6 +379,18 @@ export default function PurchaseInvoice() {
     result.push(...pendingList);
 
     return result;
+  }, [data]);
+
+  // Invoice copies uploaded / pending per LR No, counted over every invoice (merged or still separate)
+  const lrCopyCounts = useMemo(() => {
+    const groups = new Map();
+    (data || []).forEach((inv) => {
+      const key = lrGroupKey(inv);
+      if (!key) return;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(inv);
+    });
+    return new Map([...groups].map(([key, list]) => [key, countInvoiceCopies(list)]));
   }, [data]);
 
   useEffect(() => {
@@ -918,7 +964,7 @@ export default function PurchaseInvoice() {
               ? rawNetWt / originalQty
               : (remainingQty > 0 ? rawNetWt / remainingQty : 0));
 
-      const actualNetWt = Number((unitNetWt * invoiceQty).toFixed(3));
+      const actualNetWt = roundTon(unitNetWt * invoiceQty);
 
       // Determine unit gross weight in Ton (supports multiple items & backend gross_weight_kg accurately):
       const unitGrossKg = item.gross_weight_kg ?? item.gross_wt_kg ?? item.gross_weight;
@@ -1099,7 +1145,7 @@ export default function PurchaseInvoice() {
       }
     }
 
-    const calculatedNetWt = Number((unitNetWt * validQty).toFixed(3));
+    const calculatedNetWt = roundTon(unitNetWt * validQty);
     const newNetWt = calculatedNetWt > 0 ? calculatedNetWt : Number(currentItem.net_wt || 0);
 
     const rate = Number(currentItem.rate || 0);
@@ -1179,8 +1225,8 @@ export default function PurchaseInvoice() {
         currentItem.unit_net_wt ||
           (invQty > 0 ? Number(currentItem.net_wt || 0) / invQty : 0),
       );
-      const allocatedNetWt = Number((unitNetWt * allocatedQty).toFixed(3));
-      const remainingNetWt = Number((unitNetWt * remainingQty).toFixed(3));
+      const allocatedNetWt = roundTon(unitNetWt * allocatedQty);
+      const remainingNetWt = roundTon(unitNetWt * remainingQty);
 
       const currentTaxable = Number((allocatedQty * rateVal).toFixed(2));
       const currentTaxes = calculateItemTaxes(currentTaxable, gstPercent, supplierGst);
@@ -1343,7 +1389,7 @@ export default function PurchaseInvoice() {
           ? Number(currentItem.net_wt || 0) / currentItem.qty
           : 0)
     );
-    const newNetWt = Number((unitNetWt * remainingQty).toFixed(3));
+    const newNetWt = roundTon(unitNetWt * remainingQty);
 
     const newSplitItem = {
       sale_contract: currentItem.sale_contract,
@@ -1570,8 +1616,8 @@ export default function PurchaseInvoice() {
       gross_weight: Number(totalGrossWt.toFixed(3)),
       total_gross_weight: Number(totalGrossWt.toFixed(3)),
       total_qty: Number(totalQty.toFixed(3)),
-      total_net_wt: Number(totalNetWt.toFixed(3)),
-      total_net_weight: Number(totalNetWt.toFixed(3)),
+      total_net_wt: roundTon(totalNetWt),
+      total_net_weight: roundTon(totalNetWt),
       total_taxable_amount: Number(totalTaxable.toFixed(2)),
       total_sgst: Number(totalSGST.toFixed(2)),
       total_cgst: Number(totalCGST.toFixed(2)),
@@ -1924,7 +1970,7 @@ export default function PurchaseInvoice() {
         matchedSup?.company_name ||
         "";
 
-      const totalNetWtVal = Number(form.getFieldValue("total_net_wt") || 0);
+      const totalNetWtVal = roundTon(form.getFieldValue("total_net_wt"), NET_WT_SAVE_DECIMALS);
       const totalCgstVal = Number(form.getFieldValue("total_cgst") || 0);
       const totalSgstVal = Number(form.getFieldValue("total_sgst") || 0);
       const totalIgstVal = Number(form.getFieldValue("total_igst") || 0);
@@ -1994,7 +2040,7 @@ export default function PurchaseInvoice() {
           qty: Number(item.qty || item.available_qty || item.invoice_qty || 0),
           invoice_qty: Number(item.invoice_qty || item.qty || 0),
           unit: item.unit || "MT",
-          net_wt: Number(item.net_wt || 0),
+          net_wt: roundTon(item.net_wt, NET_WT_SAVE_DECIMALS),
           net_weight_kg: Number(
             item.net_weight_kg || (item.net_wt ? Number(item.net_wt) * 1000 : 0),
           ),
@@ -2086,7 +2132,7 @@ export default function PurchaseInvoice() {
       "Total Amount": item.total_amount,
       "Net Weight": item.total_net_weight,
       "Payment Due Date": fmtDate(item.payment_due_date),
-      Status: item.invoice_upload_status,
+      Status: hasInvoiceCopy(item) ? "Uploaded" : "Pending",
     }));
     exportToExcel(rows, "Purchase_Invoices", "Invoices");
   };
@@ -2125,16 +2171,6 @@ export default function PurchaseInvoice() {
       },
     },
     {
-      title: <span className="text-amber-700 font-semibold">Place</span>,
-      dataIndex: "place",
-      width: 140,
-      render: (text) => (
-        <span className="whitespace-nowrap font-medium text-gray-700">
-          {text || "-"}
-        </span>
-      ),
-    },
-    {
       title: <span className="text-amber-700 font-semibold">LR No</span>,
       dataIndex: "lr_no",
     },
@@ -2142,6 +2178,15 @@ export default function PurchaseInvoice() {
       title: <span className="text-amber-700 font-semibold">LR Date</span>,
       dataIndex: "lr_date",
       render: (val) => fmtDate(val),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Place</span>,
+      dataIndex: "place",
+      render: (text) => (
+        <span className="whitespace-nowrap font-medium text-gray-700">
+          {text || "-"}
+        </span>
+      ),
     },
     {
       title: (
@@ -2170,7 +2215,7 @@ export default function PurchaseInvoice() {
       dataIndex: "ewaybill_no",
       render: (text, record) => {
         if (record.isMergedRow) {
-          return <Tag color="success">All Uploaded</Tag>;
+          return <Tag color="success">All Updated</Tag>;
         }
         return text ? (
           <span className="font-medium text-gray-800">{text}</span>
@@ -2195,12 +2240,39 @@ export default function PurchaseInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Invoice No</span>,
       dataIndex: "invoice_no",
-      render: (text, record) =>
-        record.isMergedRow ? (
-          <Tag color="purple">{text}</Tag>
-        ) : (
-          <span>{text}</span>
-        ),
+      render: (text, record) => {
+        // A single invoice shows only its own copy status
+        if (!record.isMergedRow) {
+          const uploadedCopy = hasInvoiceCopy(record);
+          return (
+            <Space size={4}>
+              <span>{text}</span>
+              <Tag color={uploadedCopy ? "success" : "error"} className="m-0 text-[11px] px-1">
+                {uploadedCopy ? "Uploaded" : "Pending"}
+              </Tag>
+            </Space>
+          );
+        }
+        // A consolidated row counts the copies of every invoice under its LR No
+        const key = lrGroupKey(record);
+        const { uploaded, pending } =
+          (key && lrCopyCounts.get(key)) || countInvoiceCopies(record.underlyingRecords);
+        return (
+          <Space size={4}>
+            <Tag color="purple" className="m-0">{text}</Tag>
+            <Tooltip title="Invoice copies under this LR No">
+              <Space size={4}>
+                {uploaded > 0 && (
+                  <Tag color="success" className="m-0 text-[11px] px-1">Uploaded - {uploaded}</Tag>
+                )}
+                {pending > 0 && (
+                  <Tag color="error" className="m-0 text-[11px] px-1">Pending - {pending}</Tag>
+                )}
+              </Space>
+            </Tooltip>
+          </Space>
+        );
+      },
     },
     {
       title: <span className="text-amber-700 font-semibold">Invoice Date</span>,
@@ -2232,7 +2304,7 @@ export default function PurchaseInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "invoice_upload_status",
-      render: (status, record) => {
+      render: (_, record) => {
         if (record.isMergedRow) {
           return (
             <Tag color="success">
@@ -2240,9 +2312,10 @@ export default function PurchaseInvoice() {
             </Tag>
           );
         }
+        // From the file itself: the server says "Uploaded" even when no copy was attached
         return (
-          <Tag color={status === "Uploaded" ? "success" : "default"}>
-            {status || "Pending"}
+          <Tag color={hasInvoiceCopy(record) ? "success" : "default"}>
+            {hasInvoiceCopy(record) ? "Uploaded" : "Pending"}
           </Tag>
         );
       },
@@ -2329,16 +2402,6 @@ export default function PurchaseInvoice() {
       },
     },
     {
-      title: <span className="text-amber-700 font-semibold">Place</span>,
-      dataIndex: "place",
-      width: 140,
-      render: (text) => (
-        <span className="whitespace-nowrap font-medium text-gray-700">
-          {text || "-"}
-        </span>
-      ),
-    },
-    {
       title: <span className="text-amber-700 font-semibold">LR No</span>,
       dataIndex: "lr_no",
     },
@@ -2346,6 +2409,15 @@ export default function PurchaseInvoice() {
       title: <span className="text-amber-700 font-semibold">LR Date</span>,
       dataIndex: "lr_date",
       render: (val) => fmtDate(val),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Place</span>,
+      dataIndex: "place",
+      render: (text) => (
+        <span className="whitespace-nowrap font-medium text-gray-700">
+          {text || "-"}
+        </span>
+      ),
     },
     {
       title: (
@@ -2423,9 +2495,9 @@ export default function PurchaseInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "invoice_upload_status",
-      render: (status) => (
-        <Tag color={status === "Uploaded" ? "success" : "default"}>
-          {status || "Pending"}
+      render: (_, record) => (
+        <Tag color={hasInvoiceCopy(record) ? "success" : "default"}>
+          {hasInvoiceCopy(record) ? "Uploaded" : "Pending"}
         </Tag>
       ),
     },
@@ -2433,7 +2505,7 @@ export default function PurchaseInvoice() {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
       key: "actions",
       fixed: "right",
-      width: 150,
+      width: 140,
       render: (_, record) => (
         <Space size="small">
           <Tooltip title="Edit Invoice">
@@ -2514,6 +2586,16 @@ export default function PurchaseInvoice() {
         }
         .ant-table-row.vehicle-highlight-row:hover > td {
           background-color: #dcfce7 !important;
+        }
+        /* Drill-down list: tighter cells and two-line headings so a whole invoice fits in one row */
+        .supplier-invoices-table .ant-table-tbody > tr > td {
+          padding: 6px 5px !important;
+          font-size: 12px;
+        }
+        .supplier-invoices-table .ant-table-thead > tr > th {
+          padding: 6px 5px !important;
+          font-size: 12px;
+          white-space: normal !important;
         }
       `}</style>
 
@@ -3538,14 +3620,7 @@ export default function PurchaseInvoice() {
                           <Form.Item
                             name={[field.name, "net_wt"]}
                             style={{ marginBottom: 0 }}
-                            getValueProps={(tonValue) => ({
-                              value:
-                                tonValue === null ||
-                                tonValue === undefined ||
-                                tonValue === ""
-                                  ? ""
-                                  : Number((Number(tonValue) * 1000).toFixed(3)),
-                            })}
+                            getValueProps={(tonValue) => ({ value: tonToKgText(tonValue) })}
                           >
                             <Input
                               disabled
@@ -3941,15 +4016,12 @@ export default function PurchaseInvoice() {
                   <Form.Item
                     name="total_net_wt"
                     style={{ marginBottom: 0 }}
-                    getValueProps={(tonValue) => ({
-                      value:
-                        tonValue === null || tonValue === undefined || tonValue === ""
-                          ? 0
-                          : Number((Number(tonValue) * 1000).toFixed(3)),
-                    })}
+                    getValueProps={(tonValue) => ({ value: tonToKgText(tonValue || 0) })}
                   >
                     <InputNumber
                       disabled
+                      stringMode
+                      precision={3}
                       className="w-full bg-gray-100! font-bold text-center text-gray-900 text-xs"
                       placeholder="0"
                       style={{
@@ -4223,6 +4295,7 @@ export default function PurchaseInvoice() {
                     )}
                     <Upload
                       beforeUpload={(file) => {
+                        if (!checkUploadSize(file, lrFileList[0])) return Upload.LIST_IGNORE;
                         setFileList([file]);
                         return false;
                       }}
@@ -4266,6 +4339,7 @@ export default function PurchaseInvoice() {
                   <Upload
                     accept=".pdf,.jpg,.jpeg,.png"
                     beforeUpload={(file) => {
+                      if (!checkUploadSize(file, fileList[0])) return Upload.LIST_IGNORE;
                       setLrFileList([file]);
                       return false;
                     }}
@@ -4470,10 +4544,7 @@ export default function PurchaseInvoice() {
                 {
                   title: "Net Wt (Kg)",
                   dataIndex: "net_wt",
-                  render: (val) =>
-                    val === null || val === undefined || val === ""
-                      ? "-"
-                      : Number((Number(val) * 1000).toFixed(3)),
+                  render: (val) => tonToKgText(val) || "-",
                 },
                 {
                   title: "GST %",
@@ -4683,9 +4754,9 @@ export default function PurchaseInvoice() {
           dataSource={selectedMergedSupplier?.underlyingRecords || []}
           rowKey="id"
           pagination={{ pageSize: 10 }}
-          size="middle"
-          className="border border-amber-200 rounded-lg shadow-sm"
-          scroll={{ x: 1500 }}
+          size="small"
+          className="supplier-invoices-table border border-amber-200 rounded-lg shadow-sm"
+          scroll={{ x: "max-content" }}
         />
       </Modal>
     </div>

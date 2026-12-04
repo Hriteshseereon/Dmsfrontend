@@ -602,7 +602,7 @@ const isUploadFile = (value) =>
   value instanceof File ||
   Boolean(value && typeof value === "object" && value.originFileObj);
 
-// JSON body normally; multipart/form-data (items sent as a JSON string) when a file is attached
+// JSON body normally; multipart/form-data when a file is attached
 const buildInvoiceRequestBody = (payload) => {
   const hasFile = INVOICE_FILE_FIELDS.some((field) => isUploadFile(payload[field]));
   if (!hasFile) return { dataToPost: payload, headers: {} };
@@ -610,7 +610,15 @@ const buildInvoiceRequestBody = (payload) => {
   const formData = new FormData();
   Object.keys(payload).forEach((key) => {
     if (key === "items") {
-      formData.append(key, JSON.stringify(payload[key]));
+      // In multipart the items must go as items[0]field keys. The server ignores one JSON string here
+      // and saves the invoice without any item.
+      (payload.items || []).forEach((item, index) => {
+        Object.entries(item).forEach(([field, value]) => {
+          if (value !== null && value !== undefined) {
+            formData.append(`items[${index}]${field}`, value);
+          }
+        });
+      });
     } else if (INVOICE_FILE_FIELDS.includes(key)) {
       if (isUploadFile(payload[key])) {
         formData.append(key, payload[key].originFileObj || payload[key]);
