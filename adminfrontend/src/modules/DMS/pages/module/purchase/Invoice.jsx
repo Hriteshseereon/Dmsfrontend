@@ -66,6 +66,7 @@ import {
   lookupDispatchRoute,
 } from "../../../../../api/dispatchdistance";
 import PurchaseTdsPanel from "./PurchaseTdsPanel";
+import { getProducts } from "../../../../../api/product";
 
 dayjs.extend(customParseFormat);
 
@@ -115,6 +116,36 @@ const roundTon = (value, decimals = NET_WT_CALC_DECIMALS) =>
 const tonToKgText = (ton) =>
   ton === null || ton === undefined || ton === "" ? "" : (Number(ton) * 1000).toFixed(3);
 
+// The Item Master holds the weight of one unit in Kg (and in grams). A Purchase Contract keeps only a
+// 2-decimal copy of the net weight (0.455 Kg becomes 0.46) and no gross weight, so the master comes first.
+const BULK_UNITS = ["MT", "TON", "TONS"];
+const productWeightKg = (product, kind) => {
+  const kg = Number(product?.[`${kind}_weight`] || 0);
+  const fromGram = Number(product?.[`${kind}_weight_gram`] || 0) / 1000;
+  // grams carry more detail, as long as both describe the same weight
+  return fromGram > 0 && (!kg || Math.abs(fromGram - kg) < 0.001) ? fromGram : kg;
+};
+// Net and gross weight of one unit, in Ton. `sources` are tried in order
+const unitWeightsTon = (unit, ...sources) => {
+  const unitName = String(unit || "").trim().toUpperCase();
+  const isBulk = BULK_UNITS.includes(unitName);
+  const pick = (kind) => {
+    for (const source of sources) {
+      const kg = productWeightKg(source, kind);
+      // on a bulk unit a small figure such as 1 means "1 Ton", not 1 Kg
+      if (kg > 0) return isBulk && kg <= 5 ? kg * 1000 : kg;
+    }
+    return 0;
+  };
+  const netKg = pick("net") || (isBulk ? 1000 : unitName === "KG" ? 1 : 0);
+  const grossKg = pick("gross") || netKg;
+  return { net: netKg / 1000, gross: grossKg / 1000 };
+};
+// The server keeps 3 Ton decimals. When the weight worked out from the Item Master matches the saved one
+// within that rounding, the exact figure (with its grams) is shown again
+const restoreGrams = (savedTon, exactTon) =>
+  exactTon > 0 && Math.abs(exactTon - savedTon) <= 0.0005 + 1e-9 ? roundTon(exactTon) : savedTon;
+
 // The server fails on a save whose request is above 2.5 MB, so Invoice Copy and LR Copy together must
 // stay below it (the small margin is for the rest of the form)
 const MAX_UPLOAD_TOTAL_BYTES = 2.4 * 1024 * 1024;
@@ -132,6 +163,7 @@ const checkUploadSize = (file, otherFile) => {
 
 // An invoice counts as "uploaded" only when its copy file really exists
 const hasInvoiceCopy = (inv) => Boolean(inv.invoice_copy_url || inv.invoice_copy || inv.file);
+const lrCopyUrl = (inv) => inv?.lr_copy_url || inv?.lr_copy || null;
 // Invoices of the same supplier under the same LR No belong together; null when there is no LR No
 const lrGroupKey = (inv) => {
   const lr = String(inv.lr_no || "").trim().toLowerCase();
@@ -207,6 +239,8 @@ export default function PurchaseInvoice() {
   const invoiceDateRef = useRef(null);
   const paymentDueDateRef = useRef(null);
   const rateSelectRefs = useRef([]);
+  // Item Master by product id (for the weights), loaded when an invoice form is opened
+  const productMasterRef = useRef(Promise.resolve(new Map()));
 
   const selectedFY = useSelectedFinancialYear();
 
@@ -391,6 +425,17 @@ export default function PurchaseInvoice() {
       groups.get(key).push(inv);
     });
     return new Map([...groups].map(([key, list]) => [key, countInvoiceCopies(list)]));
+  }, [data]);
+
+  // LR copy per LR No: uploading it on any one invoice covers all of them
+  const lrCopyByGroup = useMemo(() => {
+    const copies = new Map();
+    (data || []).forEach((inv) => {
+      const key = lrGroupKey(inv);
+      const url = lrCopyUrl(inv);
+      if (key && url && !copies.has(key)) copies.set(key, url);
+    });
+    return copies;
   }, [data]);
 
   useEffect(() => {
@@ -621,6 +666,58 @@ export default function PurchaseInvoice() {
     }, 30);
   };
 
+  const loadProductMaster = () => {
+    productMasterRef.current = getProducts()
+      .then((list) => new Map((list || []).map((p) => [String(p.id), p])))
+      .catch((error) => {
+        console.warn("Could not load the Item Master weights:", error);
+        return new Map();
+      });
+    return productMasterRef.current;
+  };
+
+  // Items a supplier can be billed for: its own products plus whatever is on its purchase contracts
+  const loadVendorProductList = async (supplierId) => {
+    const [prodRes, contractRes] = await Promise.allSettled([
+      getproductbyVendor(supplierId),
+      getPurchaseContract(),
+    ]);
+
+    let productsList = [];
+    if (prodRes.status === "fulfilled") {
+      const pData = prodRes.value?.products || prodRes.value?.data || prodRes.value || [];
+      if (Array.isArray(pData)) productsList = [...pData];
+    }
+
+    if (contractRes.status === "fulfilled") {
+      const cData = contractRes.value?.data || contractRes.value || [];
+      const vendorContracts = Array.isArray(cData)
+        ? cData.filter(
+            (c) => String(c.vendor || c.vendor_id || c.company_group_id) === String(supplierId),
+          )
+        : [];
+      vendorContracts.forEach((vc) => {
+        (vc.items || []).forEach((it) => {
+          const itName = it.product_name || it.product?.product_name || it.item_name;
+          const itId = it.product_id || it.product?.product_id || it.product?.id || it.product;
+          if (itName && !productsList.some((p) => (p.name || p.product_name) === itName)) {
+            productsList.push({
+              id: itId,
+              product_id: itId,
+              name: itName,
+              product_name: itName,
+              base_unit: it.unit || it.uom || it.base_unit || "",
+              gst_percentage: it.gst_percent || it.gst_percentage || 5,
+              gross_weight: it.gross_weight || it.gross_weight_kg || 0,
+              net_weight: it.net_weight || it.net_weight_kg || 0,
+            });
+          }
+        });
+      });
+    }
+    return productsList;
+  };
+
   const handleSupplierChange = async (supplierId) => {
     // Reset dependant fields with default dispatch_from: "Haldia"
     form.setFieldsValue({
@@ -739,56 +836,7 @@ export default function PurchaseInvoice() {
           content: "Loading vendor products & contracts...",
           key: "load_vendor_products",
         });
-        const [prodRes, contractRes] = await Promise.allSettled([
-          getproductbyVendor(supplierId),
-          getPurchaseContract(),
-        ]);
-
-        let productsList = [];
-        if (prodRes.status === "fulfilled") {
-          const pData = prodRes.value?.data || prodRes.value || [];
-          if (Array.isArray(pData)) productsList = [...pData];
-        }
-
-        // Also extract products from active purchase contracts of this vendor
-        if (contractRes.status === "fulfilled") {
-          const cData = contractRes.value?.data || contractRes.value || [];
-          const vendorContracts = Array.isArray(cData)
-            ? cData.filter(
-                (c) =>
-                  String(c.vendor || c.vendor_id || c.company_group_id) ===
-                  String(supplierId),
-              )
-            : [];
-          vendorContracts.forEach((vc) => {
-            (vc.items || []).forEach((it) => {
-              const itName =
-                it.product_name || it.product?.product_name || it.item_name;
-              const itId =
-                it.product_id ||
-                it.product?.product_id ||
-                it.product?.id ||
-                it.product;
-              if (
-                itName &&
-                !productsList.some(
-                  (p) => (p.name || p.product_name) === itName,
-                )
-              ) {
-                productsList.push({
-                  id: itId,
-                  product_id: itId,
-                  name: itName,
-                  product_name: itName,
-                  base_unit: it.unit || it.uom || it.base_unit || "MT",
-                  gst_percentage: it.gst_percent || it.gst_percentage || 5,
-                  gross_weight: it.gross_weight || it.gross_weight_kg || 0,
-                  net_weight: it.net_weight || it.net_weight_kg || 0,
-                });
-              }
-            });
-          });
-        }
+        const productsList = await loadVendorProductList(supplierId);
 
         setVendorProducts(productsList);
         message.destroy("load_vendor_products");
@@ -970,8 +1018,7 @@ export default function PurchaseInvoice() {
       const unitGrossKg = item.gross_weight_kg ?? item.gross_wt_kg ?? item.gross_weight;
       let unitGrossWt = unitNetWt;
       if (unitGrossKg !== undefined && unitGrossKg !== null && Number(unitGrossKg) > 0) {
-        const grossKgVal = Number(unitGrossKg);
-        unitGrossWt = grossKgVal > 5 ? grossKgVal / 1000 : grossKgVal;
+        unitGrossWt = Number(unitGrossKg) / 1000;
       } else if (
         vehicleGrossLoaded > 0 &&
         totalOriginalNetWt > 0 &&
@@ -1146,7 +1193,7 @@ export default function PurchaseInvoice() {
     }
 
     const calculatedNetWt = roundTon(unitNetWt * validQty);
-    const newNetWt = calculatedNetWt > 0 ? calculatedNetWt : Number(currentItem.net_wt || 0);
+    const newNetWt = unitNetWt > 0 ? calculatedNetWt : Number(currentItem.net_wt || 0);
 
     const rate = Number(currentItem.rate || 0);
     const gstPercent = Number(currentItem.gst_percent || 0);
@@ -1447,45 +1494,32 @@ export default function PurchaseInvoice() {
 
   // Handler when user selects an item in 'By Contract' mode
   const handleByContractItemSelect = async (index, itemName, option) => {
-    const items = form.getFieldValue("items") || [];
-    if (!items[index]) return;
-
     const prod =
       option?.data ||
       vendorProducts.find((p) => (p.name || p.product_name) === itemName);
+    const productId = prod?.product_id || prod?.id;
+    const master = (await productMasterRef.current).get(String(productId));
+
+    const items = form.getFieldValue("items") || [];
+    if (!items[index]) return;
     const vendorId = form.getFieldValue("vendor");
 
     const gstPercent = Number(prod?.gst_percentage || prod?.gst_percent || 5);
-    const unit = prod?.base_unit || prod?.unit || "MT";
-    const unitGrossKg = Number(
-      prod?.gross_weight || prod?.gross_weight_kg || 0,
-    );
-    const unitNetKg = Number(prod?.net_weight || prod?.net_weight_kg || 0);
-
-    const unitNetWt =
-      unitNetKg > 0
-        ? unitNetKg > 5
-          ? unitNetKg / 1000
-          : unitNetKg
-        : unit.toUpperCase() === "MT" || unit.toUpperCase() === "TON"
-        ? 1
-        : 0;
-
-    const unitGrossWt =
-      unitGrossKg > 0
-        ? unitGrossKg > 5
-          ? unitGrossKg / 1000
-          : unitGrossKg
-        : unitNetWt;
+    const unit = master?.base_unit || prod?.base_unit || prod?.unit || "MT";
+    const weights = unitWeightsTon(unit, master, prod);
+    const enteredQty = Number(items[index].invoice_qty || 0);
 
     const updatedItem = {
       ...items[index],
       item_name: itemName,
-      product: prod?.product_id || prod?.id,
+      product: productId,
       unit: unit,
       gst_percent: gstPercent,
-      unit_net_wt: unitNetWt,
-      unit_gross_wt: unitGrossWt,
+      unit_net_wt: weights.net,
+      unit_gross_wt: weights.gross,
+      net_weight_kg: Number((weights.net * 1000).toFixed(3)),
+      gross_weight_kg: Number((weights.gross * 1000).toFixed(3)),
+      net_wt: roundTon(weights.net * enteredQty),
       rate: undefined,
       purchase_contract: undefined,
       purchase_contract_item: undefined,
@@ -1496,8 +1530,10 @@ export default function PurchaseInvoice() {
       total_amount: 0,
     };
 
-    items[index] = updatedItem;
-    form.setFieldsValue({ items });
+    const updatedItems = [...items];
+    updatedItems[index] = updatedItem;
+    form.setFieldsValue({ items: updatedItems });
+    recalculateGrandTotals(updatedItems);
 
     // Fetch Souda rates for this item & vendor
     if (vendorId && itemName) {
@@ -1613,8 +1649,8 @@ export default function PurchaseInvoice() {
     const finalGrandTotal = Number(roundedTotal.toFixed(2));
 
     form.setFieldsValue({
-      gross_weight: Number(totalGrossWt.toFixed(3)),
-      total_gross_weight: Number(totalGrossWt.toFixed(3)),
+      gross_weight: roundTon(totalGrossWt),
+      total_gross_weight: roundTon(totalGrossWt),
       total_qty: Number(totalQty.toFixed(3)),
       total_net_wt: roundTon(totalNetWt),
       total_net_weight: roundTon(totalNetWt),
@@ -1699,7 +1735,10 @@ export default function PurchaseInvoice() {
     ewaybillFollowsLrRef.current = true;
     invoiceFollowsLrRef.current = true;
     setDispatchToOptions([]);
-    if (mode === "by_contract") loadDispatchOptions("Haldia");
+    if (mode === "by_contract") {
+      loadDispatchOptions("Haldia");
+      loadProductMaster();
+    }
     setModalOpen(true);
   };
 
@@ -1714,15 +1753,14 @@ export default function PurchaseInvoice() {
     setEditingRecordLrUrl(record.lr_copy_url || record.lr_copy || null);
     form.resetFields();
 
+    const recordMode =
+      record.invoice_type || (record.loading_advice_id ? "with_flow" : "by_contract");
     if (record.vendor) {
-      try {
-        const prodRes = await getproductbyVendor(record.vendor);
-        const pList = prodRes?.data || prodRes || [];
-        setVendorProducts(Array.isArray(pList) ? pList : []);
-      } catch (e) {
-        console.warn("Could not load vendor products for edit:", e);
-      }
+      loadVendorProductList(record.vendor)
+        .then(setVendorProducts)
+        .catch((e) => console.warn("Could not load vendor products for edit:", e));
     }
+    const productMaster = await loadProductMaster();
 
     const supplierGst = record.supplier_gst || "";
     const formattedItems = (record.items || []).map((item) => {
@@ -1759,17 +1797,27 @@ export default function PurchaseInvoice() {
           : taxableAmount + totalTax,
       );
 
-      const netWt = Number(item.net_wt || 0);
+      const savedNetWt = Number(item.net_wt || 0);
+      const master = productMaster.get(String(item.product));
+      const exact = master ? unitWeightsTon(item.unit || master.base_unit, master) : null;
+      const netWt = restoreGrams(savedNetWt, (exact?.net || 0) * invoiceQty);
+      const savedUnitNet = invoiceQty > 0 ? netWt / invoiceQty : 0;
       const unitNetKg = item.net_weight_kg ?? item.net_wt_kg;
-      const unitNetWt = unitNetKg ? Number(unitNetKg) / 1000 : (invoiceQty > 0 ? netWt / invoiceQty : 0);
+      // By Contract: a changed quantity is worked out again from the Item Master
+      const unitNetWt =
+        recordMode === "by_contract" && exact?.net
+          ? exact.net
+          : unitNetKg
+            ? Number(unitNetKg) / 1000
+            : savedUnitNet;
       const unitGrossKg = item.gross_weight_kg ?? item.gross_wt_kg;
-      const unitGrossWt =
-        unitGrossKg
-          ? (Number(unitGrossKg) > 5 ? Number(unitGrossKg) / 1000 : Number(unitGrossKg))
-          : (item.unit_gross_wt ||
-            (record.total_gross_weight && record.total_qty
-              ? Number(record.total_gross_weight) / Number(record.total_qty)
-              : unitNetWt));
+      const unitGrossWt = unitGrossKg
+        ? Number(unitGrossKg) / 1000
+        : exact?.gross ||
+          item.unit_gross_wt ||
+          (record.total_gross_weight && record.total_qty
+            ? Number(record.total_gross_weight) / Number(record.total_qty)
+            : unitNetWt);
 
       return {
         sale_contract: item.sale_contract,
@@ -1817,6 +1865,16 @@ export default function PurchaseInvoice() {
       });
     }
 
+    const sumOf = (pick) => formattedItems.reduce((sum, it) => sum + pick(it), 0);
+    const totalNetWt = restoreGrams(
+      Number(record.total_net_wt || record.total_net_weight || 0),
+      sumOf((it) => Number(it.net_wt || 0)),
+    );
+    const totalGrossWt = restoreGrams(
+      Number(record.total_gross_weight || record.gross_weight || 0),
+      sumOf((it) => Number(it.unit_gross_wt || 0) * Number(it.invoice_qty || 0)),
+    );
+
     form.setFieldsValue({
       vendor: record.vendor,
       supplier_name: record.supplier_name || record.vendor_name || "",
@@ -1839,13 +1897,13 @@ export default function PurchaseInvoice() {
         record.distance_km !== null && record.distance_km !== undefined && record.distance_km !== ""
           ? Number(record.distance_km)
           : undefined,
-      gross_weight: Number(record.total_gross_weight || record.gross_weight || 0),
-      total_gross_weight: Number(record.total_gross_weight || record.gross_weight || 0),
+      gross_weight: totalGrossWt,
+      total_gross_weight: totalGrossWt,
       round_off_amount: Number(record.round_off_amount || 0),
       items: formattedItems,
       total_qty: Number(Number(record.total_qty || 0).toFixed(3)),
-      total_net_wt: Number(Number(record.total_net_wt || record.total_net_weight || 0).toFixed(3)),
-      total_net_weight: Number(Number(record.total_net_wt || record.total_net_weight || 0).toFixed(3)),
+      total_net_wt: totalNetWt,
+      total_net_weight: totalNetWt,
       total_taxable_amount: Number(
         Number(record.total_taxable_amount || 0).toFixed(2),
       ),
@@ -2018,8 +2076,8 @@ export default function PurchaseInvoice() {
               ship_to_pincode: values.ship_to_pincode,
             }
           : {}),
-        gross_weight: Number(values.gross_weight || 0),
-        total_gross_weight: Number(values.gross_weight || 0),
+        gross_weight: roundTon(values.gross_weight, NET_WT_SAVE_DECIMALS),
+        total_gross_weight: roundTon(values.gross_weight, NET_WT_SAVE_DECIMALS),
         total_net_wt: totalNetWtVal,
         total_net_weight: totalNetWtVal,
         total_qty: Number(form.getFieldValue("total_qty") || 0),
@@ -2187,6 +2245,22 @@ export default function PurchaseInvoice() {
           {text || "-"}
         </span>
       ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">LR Copy</span>,
+      key: "lr_copy",
+      render: (_, record) => {
+        const key = lrGroupKey(record);
+        const records = record.isMergedRow ? record.underlyingRecords : [record];
+        const url = (key && lrCopyByGroup.get(key)) || records.map(lrCopyUrl).find(Boolean);
+        return url ? (
+          <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+            <Tag color="success" className="m-0 cursor-pointer">Uploaded</Tag>
+          </a>
+        ) : (
+          <Tag color="error" className="m-0">Pending</Tag>
+        );
+      },
     },
     {
       title: (
@@ -4153,11 +4227,22 @@ export default function PurchaseInvoice() {
               <Col span={3}>
                 <Form.Item
                   label={
-                    <span className="text-amber-800 font-bold text-xs">Total Gr. Wt (Ton)</span>
+                    <span className="text-amber-800 font-bold text-xs">Total Gr. Wt (Kg)</span>
                   }
                   name="gross_weight"
+                  // held and sent in Ton, shown and typed in Kg
+                  getValueProps={(tonValue) => ({
+                    value:
+                      tonValue === undefined || tonValue === null ? tonValue : tonToKgText(tonValue),
+                  })}
+                  normalize={(kgValue) =>
+                    kgValue === undefined || kgValue === null || kgValue === ""
+                      ? kgValue
+                      : roundTon(Number(kgValue) / 1000)
+                  }
                 >
                   <InputNumber
+                    stringMode
                     disabled={invoiceCreationMode !== "by_contract"}
                     className={`w-full font-bold text-gray-900 text-xs ${
                       invoiceCreationMode === "by_contract"
