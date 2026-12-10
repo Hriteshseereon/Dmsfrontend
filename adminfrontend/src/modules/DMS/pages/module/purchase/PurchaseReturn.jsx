@@ -42,7 +42,10 @@ import {
   getDepoDetails,
   createStockInTransit,
   updateStockInTransit,
+  deleteStockInTransit,
+  getPurchaseInvoices,
 } from "../../../../../api/purchase";
+import { getInvoices as getSaleInvoicesStrict } from "../../../../../api/sales";
 import { getProducts } from "../../../../../api/product";
 import {
   createFinancialYearDisabledDate,
@@ -96,6 +99,59 @@ const fmtDate = (d) => {
   return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
+const firstFilled = (values) =>
+  values.find((v) => v !== undefined && v !== null && String(v).trim() !== "") || "";
+
+const earliest = (dates) =>
+  dates.length ? dates.reduce((a, b) => (a.isBefore(b) ? a : b)) : null;
+const latest = (dates) =>
+  dates.length ? dates.reduce((a, b) => (a.isAfter(b) ? a : b)) : null;
+
+// The In-Transit API sends no dispatch place / gross weight / creation date, so these come from the
+// purchase invoice list (matched by invoice id) and are added to the vehicle row.
+// In-transit days = days since the (earliest) invoice was created; once every invoice of the vehicle
+// is received the count stops at the last receiving date.
+const addInvoiceDetailsToVehicle = (vehicle, invoiceById) => {
+  const invoices = vehicle.invoices || [];
+  const metas = invoices.map(
+    (inv) => invoiceById.get(String(inv.purchase_invoice_id)) || {},
+  );
+
+  const startDates = invoices
+    .map((inv, i) => parseApiDate(metas[i].created_at) || parseApiDate(inv.invoice_date))
+    .filter(Boolean);
+  const start = earliest(startDates);
+
+  // Receiving date of the vehicle: the last date any of its invoices was received on
+  const receivedInvoices = invoices.filter((inv) => inv.status === "Received");
+  const receivedDates = receivedInvoices
+    .map((inv) => parseApiDate(inv.stock_received_on))
+    .filter(Boolean);
+  const receivedOn = latest(receivedDates);
+
+  let end = dayjs();
+  if (vehicle.status === "Received") {
+    end = receivedOn || end;
+  }
+
+  return {
+    ...vehicle,
+    received_on: receivedOn ? receivedOn.format("DD-MM-YYYY") : "",
+    received_count: receivedInvoices.length,
+    dispatch_from: firstFilled(metas.map((m) => m.dispatch_from)),
+    dispatch_to: firstFilled(metas.map((m) => m.ship_to || m.dispatch_to)),
+    gross_weight: metas.reduce((sum, m) => sum + Number(m.total_gross_weight || 0), 0),
+    in_transit_days: start
+      ? Math.max(0, end.startOf("day").diff(start.startOf("day"), "day"))
+      : null,
+  };
+};
+
+const normalizeVehicleNo = (v) =>
+  String(v || "")
+    .replace(/[^a-z0-9]/gi, "")
+    .toUpperCase();
+
 export default function StockInTransit() {
   const [rawData, setRawData] = useState([]);
   const [vehicleList, setVehicleList] = useState([]);
@@ -112,6 +168,7 @@ export default function StockInTransit() {
   const [loadingVehicleInvoices, setLoadingVehicleInvoices] = useState(false);
   const [selectedInvoiceRowKeys, setSelectedInvoiceRowKeys] = useState([]);
   const [batchReceiving, setBatchReceiving] = useState(false);
+  const [revertingInvoiceId, setRevertingInvoiceId] = useState(null);
 
   // Step 3: Stock Receiving Modal State (Per Invoice)
   const [receiveModalOpen, setReceiveModalOpen] = useState(false);
@@ -204,8 +261,18 @@ export default function StockInTransit() {
   const fetchTransitData = async () => {
     try {
       setLoading(true);
-      const res = await getStockInTransit();
+      const [res, invoicesRes] = await Promise.all([
+        getStockInTransit(),
+        // only adds extra columns, so a failure here must not break the screen
+        getPurchaseInvoices({}).catch(() => []),
+      ]);
       const list = Array.isArray(res) ? res : res?.data || [];
+      const purchaseInvoices = Array.isArray(invoicesRes)
+        ? invoicesRes
+        : invoicesRes?.data || invoicesRes?.results || [];
+      const invoiceById = new Map(
+        purchaseInvoices.map((inv) => [String(inv.id), inv]),
+      );
       setRawData(list);
 
       // Process hierarchical or flat response into unified Vehicle rows (grouped by vehicle_no + lr_no)
@@ -395,7 +462,9 @@ export default function StockInTransit() {
         }
       });
 
-      setVehicleList(processedVehicles);
+      setVehicleList(
+        processedVehicles.map((v) => addInvoiceDetailsToVehicle(v, invoiceById)),
+      );
     } catch (error) {
       console.error("Error loading stock in transit vehicles:", error);
       message.error("Failed to load Stock In Transit vehicles list");
@@ -1078,6 +1147,92 @@ export default function StockInTransit() {
     }
   };
 
+  // A sale invoice has no link to the purchase invoice it was made from, only the vehicle number. So a
+  // sale invoice of the same vehicle, dated on/after the purchase invoice, means the stock is already used.
+  // (Throws when the sale invoices cannot be loaded, so a failure never counts as "no sale invoice".)
+  const findSaleInvoiceOfVehicle = async (invoiceRecord, vehicleNo) => {
+    const vehicleKey = normalizeVehicleNo(vehicleNo);
+    if (!vehicleKey) return null;
+
+    const res = await getSaleInvoicesStrict();
+    const saleInvoices = Array.isArray(res) ? res : res?.data || res?.results || [];
+    const purchaseDate = parseApiDate(invoiceRecord.invoice_date);
+
+    return (
+      saleInvoices.find((sale) => {
+        if (normalizeVehicleNo(sale.vehicle_number || sale.vehicle_no) !== vehicleKey) {
+          return false;
+        }
+        const saleDate = parseApiDate(sale.invoice_date);
+        return !purchaseDate || !saleDate || !saleDate.isBefore(purchaseDate, "day");
+      }) || null
+    );
+  };
+
+  // Undo a receipt made by mistake: the invoice goes back to "Pending" (its received-stock records are
+  // removed). Blocked when a sale invoice was already created for this vehicle.
+  const handleRevertToPending = async (invoiceRecord) => {
+    const vehicleNo = invoiceRecord.vehicle_no || selectedVehicle?.vehicle_no;
+    setRevertingInvoiceId(invoiceRecord.purchase_invoice_id);
+
+    let saleInvoice = null;
+    try {
+      saleInvoice = await findSaleInvoiceOfVehicle(invoiceRecord, vehicleNo);
+    } catch (err) {
+      console.error("Could not check sale invoices:", err);
+      message.error(
+        "Could not check the sale invoices, so the status was not changed. Please try again.",
+      );
+      setRevertingInvoiceId(null);
+      return;
+    }
+    setRevertingInvoiceId(null);
+
+    if (saleInvoice) {
+      Modal.warning({
+        title: "Cannot change status to Pending",
+        content: `A sale invoice (${saleInvoice.sale_invoice_number || "-"}) is already created for vehicle ${vehicleNo}. Invoice ${invoiceRecord.invoice_no} cannot go back to Pending.`,
+        okText: "OK",
+      });
+      return;
+    }
+
+    const stockIds = (invoiceRecord.items || [])
+      .map((item) => item.stock_in_transit_id)
+      .filter(Boolean);
+
+    Modal.confirm({
+      title: "Are you sure you want to change the status to Pending?",
+      content: `Invoice ${invoiceRecord.invoice_no} will go back to Pending and its received details (quantities, claims, narration) will be cleared.`,
+      okText: "Yes, change to Pending",
+      cancelText: "No",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        if (!stockIds.length) {
+          message.warning("Nothing to change: no received details found for this invoice.");
+          return;
+        }
+        try {
+          for (const id of stockIds) {
+            await deleteStockInTransit(id);
+          }
+          message.success(`Invoice ${invoiceRecord.invoice_no} is Pending again.`);
+        } catch (err) {
+          console.error("Revert to pending failed:", err);
+          message.error(
+            err.response?.data?.message ||
+              err.response?.data?.detail ||
+              "Failed to change the status to Pending",
+          );
+        }
+        if (selectedVehicle) {
+          await handleOpenVehicleModal(selectedVehicle);
+        }
+        fetchTransitData();
+      },
+    });
+  };
+
   // Open View Modal for an Invoice
   const handleOpenViewModal = (invoiceRecord) => {
     setViewInvoice(invoiceRecord);
@@ -1138,15 +1293,19 @@ export default function StockInTransit() {
     const rows = filteredVehicles.map((v, idx) => ({
       "#": idx + 1,
       "Supplier Name": v.supplier_name,
-      Place: v.place,
       "Vehicle No": v.vehicle_no,
       "LR No": v.lr_no,
       "LR Date": fmtDate(v.lr_date),
-      "Transport Name": v.transport_name,
-      "Invoices Count": v.invoices_count,
+      Transport: v.transport_name,
+      "Despatch From": v.dispatch_from || "",
+      "Despatch To": v.dispatch_to || "",
       "Total Qty": v.total_qty,
+      "Gross Weight (Ton)": v.gross_weight ? Number(v.gross_weight).toFixed(3) : "",
+      "No. of Invoice": v.invoices_count,
       "Total Amount": v.total_amount,
+      "In Transit / No of days": v.in_transit_days ?? "",
       "Vehicle Status": v.status,
+      "Received Date": v.received_on || "",
     }));
     exportToExcel(rows, "Stock_In_Transit_Vehicles", "Vehicles");
   };
@@ -1154,17 +1313,9 @@ export default function StockInTransit() {
   // MAIN SCREEN COLUMNS: Supplier & Connected Vehicle List
   const vehicleColumns = [
     {
-      title: <span className="text-amber-900 font-bold">#</span>,
-      key: "index",
-      width: 50,
-      render: (_, __, index) => (
-        <span className="font-semibold text-gray-500">{index + 1}</span>
-      ),
-    },
-    {
       title: <span className="text-amber-900 font-bold">Supplier Name</span>,
       dataIndex: "supplier_name",
-      width: 170,
+      width: 130,
       render: (text) => {
         const firstName =
           String(text || "")
@@ -1180,17 +1331,9 @@ export default function StockInTransit() {
       },
     },
     {
-      title: <span className="text-amber-900 font-bold">Place</span>,
-      dataIndex: "place",
-      width: 130,
-      render: (text) => (
-        <span className="font-medium text-gray-700">{text || "-"}</span>
-      ),
-    },
-    {
       title: <span className="text-amber-900 font-bold">Vehicle No</span>,
       dataIndex: "vehicle_no",
-      width: 140,
+      width: 130,
       render: (text) => (
         <Tag color="warning" className="font-bold text-xs px-2">
           {text}
@@ -1200,40 +1343,36 @@ export default function StockInTransit() {
     {
       title: <span className="text-amber-900 font-bold">LR No</span>,
       dataIndex: "lr_no",
-      width: 120,
+      width: 110,
     },
     {
       title: <span className="text-amber-900 font-bold">LR Date</span>,
       dataIndex: "lr_date",
-      width: 110,
+      width: 100,
       render: (val) => fmtDate(val),
     },
     {
       title: <span className="text-amber-900 font-bold">Transport</span>,
       dataIndex: "transport_name",
-      width: 130,
+      width: 100,
       render: (text) => (text ? String(text).trim().split(/\s+/)[0] : "-"),
     },
     {
-      title: (
-        <span className="text-amber-900 font-bold">Connected Invoices</span>
-      ),
-      dataIndex: "invoices_count",
-      width: 140,
-      align: "center",
-      render: (count) => (
-        <Tag
-          color="purple"
-          className="font-semibold px-2 py-0.5 cursor-pointer"
-        >
-          {count || 0} Invoices
-        </Tag>
-      ),
+      title: <span className="text-amber-900 font-bold">Despatch From</span>,
+      dataIndex: "dispatch_from",
+      width: 110,
+      render: (text) => text || "-",
+    },
+    {
+      title: <span className="text-amber-900 font-bold">Despatch To</span>,
+      dataIndex: "dispatch_to",
+      width: 110,
+      render: (text) => text || "-",
     },
     {
       title: <span className="text-amber-900 font-bold">Total Qty</span>,
       dataIndex: "total_qty",
-      width: 120,
+      width: 90,
       align: "right",
       render: (qty) => (
         <span className="font-bold text-amber-950">
@@ -1242,9 +1381,34 @@ export default function StockInTransit() {
       ),
     },
     {
+      title: <span className="text-amber-900 font-bold">Gross Weight (Ton)</span>,
+      dataIndex: "gross_weight",
+      width: 110,
+      align: "right",
+      render: (wt) =>
+        Number(wt) > 0 ? (
+          <span className="font-semibold text-gray-800">
+            {Number(wt).toFixed(3)}
+          </span>
+        ) : (
+          "-"
+        ),
+    },
+    {
+      title: <span className="text-amber-900 font-bold">No. of Invoice</span>,
+      dataIndex: "invoices_count",
+      width: 90,
+      align: "center",
+      render: (count) => (
+        <Tag color="purple" className="font-semibold px-2 py-0.5 m-0">
+          {count || 0}
+        </Tag>
+      ),
+    },
+    {
       title: <span className="text-amber-900 font-bold">Total Amount</span>,
       dataIndex: "total_amount",
-      width: 140,
+      width: 130,
       align: "right",
       render: (amt, r) => (
         <span className="font-bold text-gray-900">
@@ -1252,6 +1416,24 @@ export default function StockInTransit() {
             `₹${Number(amt || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
         </span>
       ),
+    },
+    {
+      title: (
+        <span className="text-amber-900 font-bold">
+          In Transit / No of days
+        </span>
+      ),
+      dataIndex: "in_transit_days",
+      width: 120,
+      align: "center",
+      render: (days) =>
+        days === null || days === undefined ? (
+          <span className="text-gray-400">-</span>
+        ) : (
+          <Tag color="geekblue" className="font-bold m-0">
+            {days} {days === 1 ? "Day" : "Days"}
+          </Tag>
+        ),
     },
     {
       title: <span className="text-amber-900 font-bold">Vehicle Status</span>,
@@ -1293,10 +1475,31 @@ export default function StockInTransit() {
       },
     },
     {
+      title: <span className="text-amber-900 font-bold">Received Date</span>,
+      dataIndex: "received_on",
+      width: 120,
+      align: "center",
+      render: (val, record) => {
+        if (!val) return <span className="text-gray-400">-</span>;
+        const total = record.invoices_count || record.invoices?.length || 0;
+        const partial = record.received_count > 0 && record.received_count < total;
+        return (
+          <div className="leading-tight">
+            <div className="font-medium text-green-700">{val}</div>
+            {partial && (
+              <div className="text-[11px] text-gray-500">
+                {record.received_count}/{total} invoices
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       title: <span className="text-amber-900 font-bold">Actions</span>,
       key: "actions",
       fixed: "right",
-      width: 140,
+      width: 100,
       align: "center",
       render: (_, record) => (
         <Button
@@ -1306,7 +1509,7 @@ export default function StockInTransit() {
           className="bg-amber-500! hover:bg-amber-600! border-none! text-white! font-semibold"
           onClick={() => handleOpenVehicleModal(record)}
         >
-          View Invoices
+          View
         </Button>
       ),
     },
@@ -1424,7 +1627,7 @@ export default function StockInTransit() {
       title: <span className="text-amber-900 font-bold">Actions</span>,
       key: "actions",
       fixed: "right",
-      width: 140,
+      width: 230,
       align: "center",
       render: (_, record) => (
         <Space size="small">
@@ -1443,6 +1646,17 @@ export default function StockInTransit() {
           >
             {record.status === "Received" ? "Edit" : "Receive"}
           </Button>
+          {record.status === "Received" && (
+            <Button
+              size="small"
+              icon={<ClockCircleOutlined />}
+              loading={revertingInvoiceId === record.purchase_invoice_id}
+              className="text-red-600! border-red-300! hover:text-red-700!"
+              onClick={() => handleRevertToPending(record)}
+            >
+              Pending
+            </Button>
+          )}
           <Button
             size="small"
             icon={<EyeOutlined />}
@@ -1592,7 +1806,7 @@ export default function StockInTransit() {
           rowKey="key"
           pagination={{ pageSize: 10, showSizeChanger: true }}
           size="middle"
-          scroll={{ x: 1400 }}
+          scroll={{ x: 1620 }}
           onRow={(record) => ({
             onDoubleClick: () => handleOpenVehicleModal(record),
             className: "cursor-pointer hover:bg-amber-50/40 transition-colors",

@@ -102,6 +102,13 @@ const withNoWrap = (cols) =>
     onHeaderCell: () => ({ style: { whiteSpace: "nowrap" } }),
   }));
 
+// Column widths of the item rows (header, rows and total row share them). minmax(0, ...) lets every column
+// shrink with the window so the whole row fits on one line; Net Wt (Kg) is wide enough for "20000.000",
+// while Rate Selection, Taxable Amt and Total Amount are kept compact.
+// Order: item | avail qty | invoice qty | unit | net wt | gst % | rate | taxable | sgst | cgst | igst | total | action
+const ITEM_GRID_COLUMNS =
+  "minmax(0,2.4fr) minmax(0,0.7fr) minmax(0,0.85fr) minmax(0,0.65fr) minmax(0,1.25fr) minmax(0,0.55fr) minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,1.15fr) 56px";
+
 // LR numbers are written like "SR/HLD/0001" - in By Contract mode the field starts with the prefix
 // and the user only types the number after it.
 const LR_PREFIX = "SR/HLD/";
@@ -1379,6 +1386,13 @@ export default function PurchaseInvoice() {
     form.setFieldsValue({ items: updatedItems });
     recalculateGrandTotals(updatedItems);
 
+    // By Contract: once the last row is complete, the next item row opens by itself with its item list open.
+    // A row the user leaves blank is dropped when the invoice is saved.
+    if (invoiceCreationMode === "by_contract" && index === updatedItems.length - 1) {
+      handleAddByContractItemRow();
+      return;
+    }
+
     // If next item row exists and has no rate, move focus to it
     if (index + 1 < updatedItems.length && !updatedItems[index + 1].rate) {
       setTimeout(() => {
@@ -1963,6 +1977,13 @@ export default function PurchaseInvoice() {
 
       const values = await form.validateFields();
 
+      // The blank row can still come back from validateFields (its fields are only unmounted on the next
+      // render), so drop it from the values that get saved too.
+      const filledItems = (values.items || []).filter(
+        (it) => it && (it.item_name || it.invoice_qty || it.rate),
+      );
+      if (filledItems.length > 0) values.items = filledItems;
+
       if (!values.items || values.items.length === 0) {
         message.warning("Please add at least one item");
         return;
@@ -2229,13 +2250,15 @@ export default function PurchaseInvoice() {
       },
     },
     {
-      title: <span className="text-amber-700 font-semibold">LR No</span>,
+      // LR No and LR Date share one column (date under the number) to keep the table narrow
+      title: <span className="text-amber-700 font-semibold">LR No / Date</span>,
       dataIndex: "lr_no",
-    },
-    {
-      title: <span className="text-amber-700 font-semibold">LR Date</span>,
-      dataIndex: "lr_date",
-      render: (val) => fmtDate(val),
+      render: (text, record) => (
+        <div className="leading-tight">
+          <div>{text || "-"}</div>
+          <div className="text-[11px] text-gray-500">{fmtDate(record.lr_date)}</div>
+        </div>
+      ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Place</span>,
@@ -2285,46 +2308,48 @@ export default function PurchaseInvoice() {
         ),
     },
     {
-      title: <span className="text-amber-700 font-semibold">E-waybill No</span>,
+      // E-waybill No and its date share one column (date under the number)
+      title: <span className="text-amber-700 font-semibold">E-waybill No / Date</span>,
       dataIndex: "ewaybill_no",
       render: (text, record) => {
         if (record.isMergedRow) {
-          return <Tag color="success">All Updated</Tag>;
+          return <Tag color="success" className="m-0">All Updated</Tag>;
         }
         return text ? (
-          <span className="font-medium text-gray-800">{text}</span>
+          <div className="leading-tight">
+            <div className="font-medium text-gray-800">{text}</div>
+            <div className="text-[11px] text-gray-500">
+              {record.ewaybill_date ? fmtDate(record.ewaybill_date) : "-"}
+            </div>
+          </div>
         ) : (
-          <Tag color="error">Pending</Tag>
+          <Tag color="error" className="m-0">Pending</Tag>
         );
       },
     },
     {
-      title: (
-        <span className="text-amber-700 font-semibold">E-waybill Date</span>
-      ),
-      dataIndex: "ewaybill_date",
-      render: (val) => {
-        return val ? (
-          <span>{fmtDate(val)}</span>
-        ) : (
-          <Tag color="error">Pending</Tag>
-        );
-      },
-    },
-    {
-      title: <span className="text-amber-700 font-semibold">Invoice No</span>,
+      // The invoice date sits under the invoice number
+      title: <span className="text-amber-700 font-semibold">Invoice No / Date</span>,
       dataIndex: "invoice_no",
       render: (text, record) => {
+        const dateLine = (
+          <div className="text-[11px] text-gray-500 leading-tight">
+            {fmtDate(record.invoice_date)}
+          </div>
+        );
         // A single invoice shows only its own copy status
         if (!record.isMergedRow) {
           const uploadedCopy = hasInvoiceCopy(record);
           return (
-            <Space size={4}>
-              <span>{text}</span>
-              <Tag color={uploadedCopy ? "success" : "error"} className="m-0 text-[11px] px-1">
-                {uploadedCopy ? "Uploaded" : "Pending"}
-              </Tag>
-            </Space>
+            <div>
+              <Space size={4}>
+                <span>{text}</span>
+                <Tag color={uploadedCopy ? "success" : "error"} className="m-0 text-[11px] px-1">
+                  {uploadedCopy ? "Uploaded" : "Pending"}
+                </Tag>
+              </Space>
+              {dateLine}
+            </div>
           );
         }
         // A consolidated row counts the copies of every invoice under its LR No
@@ -2332,26 +2357,24 @@ export default function PurchaseInvoice() {
         const { uploaded, pending } =
           (key && lrCopyCounts.get(key)) || countInvoiceCopies(record.underlyingRecords);
         return (
-          <Space size={4}>
-            <Tag color="purple" className="m-0">{text}</Tag>
-            <Tooltip title="Invoice copies under this LR No">
-              <Space size={4}>
-                {uploaded > 0 && (
-                  <Tag color="success" className="m-0 text-[11px] px-1">Uploaded - {uploaded}</Tag>
-                )}
-                {pending > 0 && (
-                  <Tag color="error" className="m-0 text-[11px] px-1">Pending - {pending}</Tag>
-                )}
-              </Space>
-            </Tooltip>
-          </Space>
+          <div>
+            <Space size={4}>
+              <Tag color="purple" className="m-0">{text}</Tag>
+              <Tooltip title="Invoice copies under this LR No">
+                <Space size={4}>
+                  {uploaded > 0 && (
+                    <Tag color="success" className="m-0 text-[11px] px-1">Uploaded - {uploaded}</Tag>
+                  )}
+                  {pending > 0 && (
+                    <Tag color="error" className="m-0 text-[11px] px-1">Pending - {pending}</Tag>
+                  )}
+                </Space>
+              </Tooltip>
+            </Space>
+            {dateLine}
+          </div>
         );
       },
-    },
-    {
-      title: <span className="text-amber-700 font-semibold">Invoice Date</span>,
-      dataIndex: "invoice_date",
-      render: (val) => fmtDate(val),
     },
     {
       title: <span className="text-amber-700 font-semibold">Total Qty</span>,
@@ -2636,10 +2659,21 @@ export default function PurchaseInvoice() {
       {/* SCOPED CSS FOR COMPACT ROWS & VEHICLE GREEN BORDER HIGHLIGHT */}
       <style>{`
         .ant-table-tbody > tr > td {
-          padding: 6px 10px !important;
+          padding: 6px 7px !important;
         }
         .ant-table-thead > tr > th {
-          padding: 8px 10px !important;
+          padding: 8px 7px !important;
+        }
+        /* Item rows of the entry form: slim inner padding so every field fits one line (no side scroll bar) */
+        .item-entry-grid .ant-input-number-input {
+          padding-inline: 6px !important;
+        }
+        .item-entry-grid .ant-input,
+        .item-entry-grid .ant-input-disabled {
+          padding-inline: 6px !important;
+        }
+        .item-entry-grid .ant-select-selector {
+          padding-inline: 6px !important;
         }
         .ant-table-row.vehicle-highlight-row > td {
           background-color: #f0fdf4 !important;
@@ -3411,7 +3445,7 @@ export default function PurchaseInvoice() {
             }}
             styles={{ body: { padding: "12px 16px" } }}
           >
-            <div style={{ minWidth: 1680 }}>
+            <div className="item-entry-grid" style={{ minWidth: 1100 }}>
               <div className="flex justify-between items-center mb-2">
                 <h6 className="text-amber-600 font-bold mb-0">
                   Items Information
@@ -3422,8 +3456,7 @@ export default function PurchaseInvoice() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns:
-                    "3.2fr 0.7fr 0.85fr 0.75fr 0.8fr 0.55fr 1.5fr 1.25fr 1.0fr 1.0fr 1.0fr 1.45fr 60px",
+                  gridTemplateColumns: ITEM_GRID_COLUMNS,
                   gap: "6px",
                   alignItems: "center",
                   paddingBottom: "6px",
@@ -3469,8 +3502,7 @@ export default function PurchaseInvoice() {
                           key={field.key}
                           style={{
                             display: "grid",
-                            gridTemplateColumns:
-                              "3.2fr 0.7fr 0.85fr 0.75fr 0.8fr 0.55fr 1.5fr 1.25fr 1.0fr 1.0fr 1.0fr 1.45fr 60px",
+                            gridTemplateColumns: ITEM_GRID_COLUMNS,
                             gap: "6px",
                             alignItems: "center",
                             marginBottom: "6px",
@@ -3745,6 +3777,13 @@ export default function PurchaseInvoice() {
                               placeholder="Select Rate"
                               className="w-full font-bold text-xs"
                               optionLabelProp="label"
+                              // a saved rate whose souda list is not loaded still shows with 2 decimals (₹120.90)
+                              labelRender={({ label, value }) =>
+                                label ??
+                                (value === undefined || value === null || value === ""
+                                  ? null
+                                  : `₹${Number(value).toFixed(2)}`)
+                              }
                               popupMatchSelectWidth={false}
                               dropdownStyle={{
                                 minWidth: 650,
@@ -3793,7 +3832,7 @@ export default function PurchaseInvoice() {
                                     `${r.souda_no}_${r.rate}`
                                   }
                                   value={r.rate}
-                                  label={`₹${r.rate}`}
+                                  label={`₹${Number(r.rate || 0).toFixed(2)}`}
                                   data={r}
                                 >
                                   <div
@@ -3819,7 +3858,7 @@ export default function PurchaseInvoice() {
                                     </span>
                                     <span>{r.unit || "-"}</span>
                                     <span className="font-bold text-green-700">
-                                      ₹{r.rate}
+                                      ₹{Number(r.rate || 0).toFixed(2)}
                                     </span>
                                   </div>
                                 </Option>
@@ -4050,8 +4089,7 @@ export default function PurchaseInvoice() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns:
-                    "3.2fr 0.7fr 0.85fr 0.75fr 0.8fr 0.55fr 1.5fr 1.25fr 1.0fr 1.0fr 1.0fr 1.45fr 60px",
+                  gridTemplateColumns: ITEM_GRID_COLUMNS,
                   gap: "6px",
                   alignItems: "center",
                 }}
