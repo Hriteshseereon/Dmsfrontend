@@ -4,6 +4,7 @@ import {
   positiveNumberInputProps,
   percentageInputProps,
   blockNonNumericInput,
+  fixedDecimalsFormatter,
 } from "../../../helpers/numberInput";
 import { exportToExcel } from "../../../../../utils/exportToExcel";
 import { requiredPositiveNumber } from "../../../helpers/formValidation";
@@ -1256,6 +1257,8 @@ export default function PurchaseSouda() {
                         {...positiveNumberInputProps}
                         disabled={disabled}
                         precision={2}
+                        // keeps the trailing zero: 120.90, not 120.9
+                        formatter={fixedDecimalsFormatter(2)}
                         step={0.01}
                         defaultValue={0}
                         onChange={() => {
