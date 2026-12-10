@@ -809,5 +809,14 @@ export const updateStockInTransit = async (id, payload) => {
   return res.data;
 };
 
+// Removes one received-stock record, which puts that invoice item back to "Pending" in the In-Transit screen
+export const deleteStockInTransit = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/purchase/stock-in-transit/${id}/`, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+};
+
 
 
