@@ -94,6 +94,15 @@ const fmtDate = (d) => {
   return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
+// Two-line column titles (the <br /> keeps them on two lines even though headers are no-wrap) -> narrower columns
+const twoLineTitle = (first, second) => (
+  <span className="text-amber-700 font-semibold leading-tight inline-block">
+    {first}
+    <br />
+    {second}
+  </span>
+);
+
 // Keeps every cell and header of a table on a single line
 const withNoWrap = (cols) =>
   cols.map((col) => ({
@@ -2387,14 +2396,12 @@ export default function PurchaseInvoice() {
         `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Net Wt (Ton)</span>,
+      title: twoLineTitle("Total Net Wt", "(Ton)"),
       dataIndex: "total_net_weight",
       render: (val) => (val === null || val === undefined || val === "" ? "-" : val),
     },
     {
-      title: (
-        <span className="text-amber-700 font-semibold">Payment Due Date</span>
-      ),
+      title: twoLineTitle("Payment", "Due Date"),
       dataIndex: "payment_due_date",
       render: (val) => fmtDate(val),
     },
@@ -2579,13 +2586,11 @@ export default function PurchaseInvoice() {
         `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Net Wt (Ton)</span>,
+      title: twoLineTitle("Total Net Wt", "(Ton)"),
       dataIndex: "total_net_weight",
     },
     {
-      title: (
-        <span className="text-amber-700 font-semibold">Payment Due Date</span>
-      ),
+      title: twoLineTitle("Payment", "Due Date"),
       dataIndex: "payment_due_date",
       render: (val) => fmtDate(val),
     },

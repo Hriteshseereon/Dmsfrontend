@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Table,
   Input,
@@ -109,7 +109,7 @@ const latest = (dates) =>
 
 // The In-Transit API sends no dispatch place / gross weight / creation date, so these come from the
 // purchase invoice list (matched by invoice id) and are added to the vehicle row.
-// In-transit days = days since the (earliest) invoice was created; once every invoice of the vehicle
+// In-transit days = days since the (earliest) Invoice Date of the purchase invoice; once every invoice of the vehicle
 // is received the count stops at the last receiving date.
 const addInvoiceDetailsToVehicle = (vehicle, invoiceById) => {
   const invoices = vehicle.invoices || [];
@@ -118,7 +118,7 @@ const addInvoiceDetailsToVehicle = (vehicle, invoiceById) => {
   );
 
   const startDates = invoices
-    .map((inv, i) => parseApiDate(metas[i].created_at) || parseApiDate(inv.invoice_date))
+    .map((inv, i) => parseApiDate(inv.invoice_date) || parseApiDate(metas[i].invoice_date) || parseApiDate(metas[i].created_at))
     .filter(Boolean);
   const start = earliest(startDates);
 
@@ -175,6 +175,16 @@ export default function StockInTransit() {
   const [editingInvoice, setEditingInvoice] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [toReceiveAtValue, setToReceiveAtValue] = useState("direct");
+
+  // Keyboard flow of the receive form: Stock Received On -> To Be Received At (list opens) ->
+  // Depot / Branch (list opens, only for Depot) -> "Mark Invoice as Received" button
+  const receivedAtSelectRef = useRef(null);
+  const depoSelectRef = useRef(null);
+  const markReceivedBtnRef = useRef(null);
+  const [receivedAtOpen, setReceivedAtOpen] = useState(false);
+  const [depoOpen, setDepoOpen] = useState(false);
+  const focusMarkReceivedButton = () =>
+    setTimeout(() => markReceivedBtnRef.current?.focus(), 80);
   const [form] = Form.useForm();
 
   // View Details Modal State
@@ -686,6 +696,8 @@ export default function StockInTransit() {
   const handleOpenReceiveModal = (invoiceRecord, parentVehicle) => {
     setEditingInvoice(invoiceRecord);
     form.resetFields();
+    setReceivedAtOpen(false);
+    setDepoOpen(false);
 
     const initialReceivedOn = invoiceRecord.stock_received_on
       ? parseApiDate(invoiceRecord.stock_received_on)
@@ -1354,8 +1366,8 @@ export default function StockInTransit() {
     {
       title: <span className="text-amber-900 font-bold">Transport</span>,
       dataIndex: "transport_name",
-      width: 100,
-      render: (text) => (text ? String(text).trim().split(/\s+/)[0] : "-"),
+      width: 170,
+      render: (text) => (text ? <span className="font-medium">{text}</span> : "-"),
     },
     {
       title: <span className="text-amber-900 font-bold">Despatch From</span>,
@@ -1499,7 +1511,7 @@ export default function StockInTransit() {
       title: <span className="text-amber-900 font-bold">Actions</span>,
       key: "actions",
       fixed: "right",
-      width: 100,
+      width: 110,
       align: "center",
       render: (_, record) => (
         <Button
@@ -1806,7 +1818,7 @@ export default function StockInTransit() {
           rowKey="key"
           pagination={{ pageSize: 10, showSizeChanger: true }}
           size="middle"
-          scroll={{ x: 1620 }}
+          scroll={{ x: 1780 }}
           onRow={(record) => ({
             onDoubleClick: () => handleOpenVehicleModal(record),
             className: "cursor-pointer hover:bg-amber-50/40 transition-colors",
@@ -2002,6 +2014,7 @@ export default function StockInTransit() {
           </Button>,
           <Button
             key="save"
+            ref={markReceivedBtnRef}
             type="primary"
             loading={submitting}
             onClick={handleSubmitReceive}
@@ -2161,6 +2174,13 @@ export default function StockInTransit() {
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
                     onChange={handleReceivedDateChange}
+                    onTabComplete={() => {
+                      // Date filled: on to To Be Received At with its list already open
+                      setTimeout(() => {
+                        receivedAtSelectRef.current?.focus();
+                        setReceivedAtOpen(true);
+                      }, 50);
+                    }}
                   />
                 </Form.Item>
               </Col>
@@ -2197,9 +2217,26 @@ export default function StockInTransit() {
                   ]}
                 >
                   <Select
+                    ref={receivedAtSelectRef}
+                    open={receivedAtOpen}
+                    onDropdownVisibleChange={setReceivedAtOpen}
                     placeholder="Select Location"
                     className="w-full font-semibold"
                     onChange={handleReceiveLocationTypeChange}
+                    // onSelect (not onChange): it also fires when the already-selected option (Direct is the default) is picked again
+                    onSelect={(value) => {
+                      setReceivedAtOpen(false);
+                      if (value === "depo" || value === "both") {
+                        // Depot: on to Depot / Branch Name with its list open (the field appears after this change)
+                        setTimeout(() => {
+                          depoSelectRef.current?.focus();
+                          setDepoOpen(true);
+                        }, 100);
+                      } else {
+                        // Direct: straight to the Mark Invoice as Received button
+                        focusMarkReceivedButton();
+                      }
+                    }}
                   >
                     {RECEIVED_AT_OPTIONS.map((opt) => (
                       <Option key={opt.value} value={opt.value}>
@@ -2246,6 +2283,13 @@ export default function StockInTransit() {
                     ]}
                   >
                     <Select
+                      ref={depoSelectRef}
+                      open={depoOpen}
+                      onDropdownVisibleChange={setDepoOpen}
+                      onSelect={() => {
+                        setDepoOpen(false);
+                        focusMarkReceivedButton();
+                      }}
                       placeholder="Select Depot / Branch"
                       className="w-full font-medium"
                       showSearch
