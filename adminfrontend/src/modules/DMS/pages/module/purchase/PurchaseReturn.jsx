@@ -585,14 +585,25 @@ export default function StockInTransit() {
         };
 
         try {
-          await createStockInTransit(payload);
-          successCount++;
+          const saved = await createStockInTransit(payload);
+          // empty "data" = the server accepted no item, so the invoice is NOT received
+          if (saved && Array.isArray(saved.data) && saved.data.length === 0) {
+            console.error("Nothing saved for invoice " + inv.invoice_no, saved);
+          } else {
+            successCount++;
+          }
         } catch (itemErr) {
           console.error("Failed receiving invoice " + inv.invoice_no, itemErr);
         }
       }
 
-      message.success(`Successfully batch received ${successCount} invoice(s)!`);
+      if (successCount === invoicesToReceive.length) {
+        message.success(`Successfully batch received ${successCount} invoice(s)!`);
+      } else {
+        message.warning(
+          `Received ${successCount} of ${invoicesToReceive.length} invoice(s). The rest were not saved, please check and try again.`,
+        );
+      }
       setSelectedInvoiceRowKeys([]);
       if (selectedVehicle) {
         await handleOpenVehicleModal(selectedVehicle);
@@ -1136,6 +1147,14 @@ export default function StockInTransit() {
       };
 
       const res = await createStockInTransit(formattedPayload);
+      // The server answers 201 even when none of the items matched (nothing saved). Say so instead of
+      // reporting success, otherwise the invoice silently stays in transit.
+      if (res && Array.isArray(res.data) && res.data.length === 0) {
+        message.error(
+          "Nothing was saved: the server did not accept any item of this invoice. Please refresh and try again.",
+        );
+        return;
+      }
       message.success(
         res?.message || "Stock in transit details recorded successfully!",
       );
