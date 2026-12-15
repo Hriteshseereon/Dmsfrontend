@@ -18,6 +18,7 @@ import {
   Space,
   Tooltip,
   Popconfirm,
+  Dropdown,
 } from "antd";
 import {
   SearchOutlined,
@@ -30,6 +31,9 @@ import {
   EditOutlined,
   PrinterOutlined,
   FilePdfOutlined,
+  DownOutlined,
+  TruckOutlined,
+  FileTextOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
@@ -48,6 +52,9 @@ import {
   deleteSaleInvoice,
   fetchSaleInvoicePDF,
 } from "../../../../../api/sales";
+import { getAllVehicles } from "../../../../../api/vehiclemaster";
+import { getAllTransport } from "../../../../../api/transport";
+import { getProducts } from "../../../../../api/product";
 import {
   createFinancialYearDisabledDate,
   useSelectedFinancialYear,
@@ -132,6 +139,30 @@ const isIntraStateGst = (gstNo) => {
 // 16 columns (Net Wt kg & Gr Wt kg hidden from visible grid to optimize horizontal space)
 const ITEM_GRID_TEMPLATE =
   "3.2fr 1.1fr 1.0fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+// Direct invoice: no contract, so the Souda No and Contract Qty columns are left out (14 columns)
+const ITEM_GRID_TEMPLATE_DIRECT =
+  "3.6fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+
+// Weight of one unit in Kg from the Item Master (the grams figure is more exact when both agree)
+const productWeightKg = (product, kind) => {
+  const kg = Number(product?.[`${kind}_weight`] || 0);
+  const fromGram = Number(product?.[`${kind}_weight_gram`] || 0) / 1000;
+  return fromGram > 0 && (!kg || Math.abs(fromGram - kg) < 0.001) ? fromGram : kg;
+};
+const BULK_UNITS = ["MT", "TON", "TONS"];
+// Net / gross weight (Kg) of ONE unit of an Item Master product
+const unitWeightsKg = (product, unit) => {
+  const unitName = String(unit || "").trim().toUpperCase();
+  const isBulk = BULK_UNITS.includes(unitName);
+  const pick = (kind) => {
+    const kg = productWeightKg(product, kind);
+    // on a bulk unit a small figure such as 1 means "1 Ton", not 1 Kg
+    return kg > 0 ? (isBulk && kg <= 5 ? kg * 1000 : kg) : 0;
+  };
+  const net = pick("net") || (isBulk ? 1000 : unitName === "KG" ? 1 : 0);
+  const gross = pick("gross") || net;
+  return { net, gross };
+};
 
 export default function SaleInvoice() {
   const [form] = Form.useForm();
@@ -166,12 +197,26 @@ export default function SaleInvoice() {
   const [fileList, setFileList] = useState([]);
   const [editingDocUrl, setEditingDocUrl] = useState(null);
 
+  // "with_flow": built from the in-transit vehicle and the customer's contracts (the standard flow).
+  // "direct": vehicle picked from the Vehicle Master, customer / transport / items entered by hand.
+  const [invoiceMode, setInvoiceMode] = useState("with_flow");
+  const isDirect = invoiceMode === "direct";
+  const gridTemplate = isDirect ? ITEM_GRID_TEMPLATE_DIRECT : ITEM_GRID_TEMPLATE;
+  // Masters used only by the Direct form
+  const [vehicleMasterList, setVehicleMasterList] = useState([]);
+  const [transportList, setTransportList] = useState([]);
+  const [productList, setProductList] = useState([]);
+
   // Form field focus and navigation refs
   const invoiceDateRef = useRef(null);
   const plantSelectRef = useRef(null);
   const vehicleSelectRef = useRef(null);
   const customerSelectRef = useRef(null);
   const brokerSelectRef = useRef(null);
+  // Direct form only: Transport Name (a list), LR No and LR Date (typed in)
+  const transportSelectRef = useRef(null);
+  const lrNoRef = useRef(null);
+  const lrDateRef = useRef(null);
 
   const ewaybillNoRef = useRef(null);
   const ewaybillDateRef = useRef(null);
@@ -324,6 +369,23 @@ export default function SaleInvoice() {
     }
   };
 
+  // Vehicle Master, Transport Master and Item Master for the Direct form (a failed list stays empty)
+  const loadDirectMasters = async () => {
+    const asList = (res) => (Array.isArray(res) ? res : extractArray(res));
+    const [vehRes, trRes, prodRes] = await Promise.allSettled([
+      getAllVehicles(),
+      getAllTransport(),
+      getProducts(),
+    ]);
+    if (vehRes.status === "fulfilled") {
+      setVehicleMasterList(
+        asList(vehRes.value).filter((v) => v && v.is_active !== false),
+      );
+    }
+    if (trRes.status === "fulfilled") setTransportList(asList(trRes.value));
+    if (prodRes.status === "fulfilled") setProductList(asList(prodRes.value));
+  };
+
   const fetchInvoices = async () => {
     setLoading(true);
     try {
@@ -351,6 +413,13 @@ export default function SaleInvoice() {
       p?.is_direct === true;
     const plantName = isDirect ? "Direct" : p?.name || p?.plant_name || "Depo";
     const plantId = p?.id || plantVal;
+
+    // Direct: the plant does not decide the vehicle or the customer, so nothing else is cleared
+    if (isDirect) {
+      form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
+      setTimeout(() => vehicleSelectRef.current?.focus(), 60);
+      return;
+    }
 
     form.setFieldsValue({
       plant_id: plantId,
@@ -494,6 +563,44 @@ export default function SaleInvoice() {
     }
   };
 
+  /* ---------------- DIRECT: VEHICLE (Vehicle Master) ---------------- */
+  const handleDirectVehicleChange = (vehicleNo) => {
+    form.setFieldsValue({ vehicle_no: vehicleNo || undefined });
+    if (vehicleNo) setTimeout(() => customerSelectRef.current?.focus(), 60);
+  };
+
+  /* ---------------- DIRECT: ITEM (Item Master) ---------------- */
+  const handleDirectItemSelect = (rowIndex, productName) => {
+    const prod = productList.find(
+      (p) => (p.name || p.product_name) === productName,
+    );
+    const items = form.getFieldValue("items") || [];
+    if (!items[rowIndex]) return;
+
+    const unit = prod?.base_unit || prod?.unit || "BAG";
+    const weights = unitWeightsKg(prod, unit);
+    const gst = Number(prod?.gst_percentage ?? prod?.gst_percent ?? 5);
+
+    const updated = [...items];
+    updated[rowIndex] = {
+      ...items[rowIndex],
+      sale_contract_id: undefined,
+      sale_contract_uuid: undefined,
+      sale_contract_item_id: undefined,
+      souda_no: undefined,
+      actual_qty: undefined,
+      product_id: prod?.id,
+      item_name: productName,
+      product_name: productName,
+      unit,
+      gst_percent: gst,
+      net_weight_kg: Number(weights.net.toFixed(3)),
+      gross_weight_kg: Number(weights.gross.toFixed(3)),
+    };
+    form.setFieldsValue({ items: updated });
+    handleItemFieldChange(rowIndex);
+  };
+
   /* ---------------- CUSTOMER CHANGE HANDLER ---------------- */
   const handleCustomerChange = async (
     customerId,
@@ -530,6 +637,22 @@ export default function SaleInvoice() {
       place: place,
       ship_to: place,
     });
+
+    // Direct: there are no contract items to load. Every broker stays selectable, and since the
+    // customer's state decides SGST+CGST or IGST, the rows already entered are worked out again.
+    if (isDirect) {
+      setAvailableBrokers([]);
+      if (cust?.broker_id || cust?.broker_name) {
+        form.setFieldsValue({
+          broker_id: cust.broker_id,
+          broker_name: cust.broker_name,
+        });
+      }
+      (form.getFieldValue("items") || []).forEach((_, i) =>
+        handleItemFieldChange(i),
+      );
+      return;
+    }
 
     const selectedVehicleNo = vehicleNoArg || form.getFieldValue("vehicle_no");
 
@@ -876,8 +999,10 @@ export default function SaleInvoice() {
   };
 
   /* ---------------- OPEN CREATE MODAL ---------------- */
-  const handleAddNew = async () => {
+  const handleAddNew = async (mode = "with_flow") => {
     form.resetFields();
+    setInvoiceMode(mode);
+    if (mode === "direct") loadDirectMasters();
     setEditingId(null);
     setFileList([]);
     setEditingDocUrl(null);
@@ -921,17 +1046,20 @@ export default function SaleInvoice() {
       grand_total: 0,
     });
 
-    // Load in-transit vehicles for Direct by default
-    try {
-      const vehRes = await getSaleInvoiceIntransitVehicles({
-        is_direct: true,
-        plant_name: "Direct",
-      });
-      const vList = extractArray(vehRes);
-      setIntransitVehicles(vList);
-    } catch (err) {
-      console.error("Error fetching direct intransit vehicles:", err);
-      setIntransitVehicles([]);
+    // With Flow: load the in-transit vehicles of the Direct plant by default.
+    // (A Direct invoice picks its vehicle from the Vehicle Master instead.)
+    if (mode !== "direct") {
+      try {
+        const vehRes = await getSaleInvoiceIntransitVehicles({
+          is_direct: true,
+          plant_name: "Direct",
+        });
+        const vList = extractArray(vehRes);
+        setIntransitVehicles(vList);
+      } catch (err) {
+        console.error("Error fetching direct intransit vehicles:", err);
+        setIntransitVehicles([]);
+      }
     }
 
     setModalOpen(true);
@@ -952,10 +1080,22 @@ export default function SaleInvoice() {
     const vehNo = record.vehicle_no || record.vehicle_number;
     setSelectedCustomerGst(custGst);
 
+    // An invoice whose items are not tied to any sale contract was made with the Direct form
+    const editDirect = !(record.items || []).some(
+      (it) => it.sale_contract_item_id || it.sale_contract_id,
+    );
+    setInvoiceMode(editDirect ? "direct" : "with_flow");
+    if (editDirect) {
+      loadDirectMasters();
+      setAvailableCustomers([]);
+      setAvailableBrokers([]);
+      setContractItems([]);
+    }
+
     await loadPlants();
     loadMasterDropdowns();
 
-    if (vehNo) {
+    if (vehNo && !editDirect) {
       try {
         const custRes = await getSaleInvoiceCustomers(vehNo);
         const custList = extractArray(custRes);
@@ -965,7 +1105,7 @@ export default function SaleInvoice() {
       }
     }
 
-    if (custId) {
+    if (custId && !editDirect) {
       try {
         const itemRes = await getSaleInvoiceCustomerContractItems(
           custId,
@@ -1493,14 +1633,53 @@ export default function SaleInvoice() {
             >
               Export
             </Button>
-            <Button
-              type="primary"
-              icon={<PlusOutlined />}
-              className="bg-amber-500! hover:bg-amber-600! border-none! font-semibold"
-              onClick={handleAddNew}
+            <Dropdown
+              menu={{
+                items: [
+                  {
+                    key: "with_flow",
+                    icon: <TruckOutlined className="text-amber-600" />,
+                    label: (
+                      <div className="py-1">
+                        <div className="font-semibold text-gray-800">
+                          With Flow (Standard)
+                        </div>
+                        <div className="text-xs text-gray-500">
+                          From the in-transit vehicle & customer contracts
+                        </div>
+                      </div>
+                    ),
+                    onClick: () => handleAddNew("with_flow"),
+                  },
+                  { type: "divider" },
+                  {
+                    key: "direct",
+                    icon: <FileTextOutlined className="text-amber-600" />,
+                    label: (
+                      <div className="py-1">
+                        <div className="font-semibold text-gray-800">
+                          Direct
+                        </div>
+                        <div className="text-xs text-gray-500">
+                          Pick the vehicle from Vehicle Master, add items by hand
+                        </div>
+                      </div>
+                    ),
+                    onClick: () => handleAddNew("direct"),
+                  },
+                ],
+              }}
+              trigger={["click"]}
+              placement="bottomRight"
             >
-              Add New Sale Invoice
-            </Button>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                className="bg-amber-500! hover:bg-amber-600! border-none! font-semibold"
+              >
+                Add New Sale Invoice <DownOutlined className="text-xs ml-1" />
+              </Button>
+            </Dropdown>
           </Space>
         </Col>
       </Row>
@@ -1551,6 +1730,12 @@ export default function SaleInvoice() {
               className="font-extrabold text-xs px-2.5 py-1 bg-amber-500 text-white border-none"
             >
               CREDIT INVOICE
+            </Tag>
+            <Tag
+              color={isDirect ? "blue" : "green"}
+              className="font-bold text-xs px-2.5 py-1"
+            >
+              {isDirect ? "DIRECT" : "WITH FLOW"}
             </Tag>
             <span className="text-amber-900 font-bold text-base">
               {editingId
@@ -1709,14 +1894,18 @@ export default function SaleInvoice() {
                   <Select
                     ref={vehicleSelectRef}
                     placeholder={
-                      intransitVehicles.length === 0
-                        ? "No In-transit Vehicles"
-                        : "Select In-Transit Vehicle"
+                      isDirect
+                        ? "Select Vehicle"
+                        : intransitVehicles.length === 0
+                          ? "No In-transit Vehicles"
+                          : "Select In-Transit Vehicle"
                     }
                     showSearch
                     allowClear
                     optionFilterProp="children"
-                    onChange={handleVehicleChange}
+                    onChange={
+                      isDirect ? handleDirectVehicleChange : handleVehicleChange
+                    }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -1726,19 +1915,29 @@ export default function SaleInvoice() {
                     className="font-semibold"
                     style={{ height: "38px" }}
                   >
-                    {intransitVehicles.map((v, idx) => {
-                      const vNo =
-                        v.vehicle_no ||
-                        v.vehicle_number ||
-                        v.number ||
-                        `Veh-${idx}`;
-                      return (
-                        <Option key={vNo} value={vNo}>
-                          {vNo}{" "}
-                          {v.transport_name ? `(${v.transport_name})` : ""}
-                        </Option>
-                      );
-                    })}
+                    {isDirect
+                      ? vehicleMasterList.map((v, idx) => {
+                          const vNo = v.vehicle_number || v.vehicle_no || "";
+                          if (!vNo) return null;
+                          return (
+                            <Option key={v.id || `${vNo}-${idx}`} value={vNo}>
+                              {vNo}
+                            </Option>
+                          );
+                        })
+                      : intransitVehicles.map((v, idx) => {
+                          const vNo =
+                            v.vehicle_no ||
+                            v.vehicle_number ||
+                            v.number ||
+                            `Veh-${idx}`;
+                          return (
+                            <Option key={vNo} value={vNo}>
+                              {vNo}{" "}
+                              {v.transport_name ? `(${v.transport_name})` : ""}
+                            </Option>
+                          );
+                        })}
                   </Select>
                 </Form.Item>
               </Col>
@@ -1763,22 +1962,35 @@ export default function SaleInvoice() {
                   <Select
                     ref={customerSelectRef}
                     placeholder={
-                      !form.getFieldValue("vehicle_no")
-                        ? "Select Vehicle First"
-                        : availableCustomers.length === 0
-                        ? "No Customer for Vehicle"
-                        : "Select Customer"
+                      isDirect
+                        ? "Select Customer"
+                        : !form.getFieldValue("vehicle_no")
+                          ? "Select Vehicle First"
+                          : availableCustomers.length === 0
+                            ? "No Customer for Vehicle"
+                            : "Select Customer"
                     }
                     showSearch
                     optionFilterProp="children"
                     onChange={(cId) => handleCustomerChange(cId)}
                     onSelect={() => {
-                      setTimeout(() => ewaybillNoRef.current?.focus(), 50);
+                      // Direct: the transport is typed in by hand, so go there next
+                      setTimeout(
+                        () =>
+                          (isDirect
+                            ? transportSelectRef
+                            : ewaybillNoRef
+                          ).current?.focus(),
+                        50,
+                      );
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        ewaybillNoRef.current?.focus();
+                        (isDirect
+                          ? transportSelectRef
+                          : ewaybillNoRef
+                        ).current?.focus();
                       }
                     }}
                     className="font-semibold"
@@ -1910,18 +2122,50 @@ export default function SaleInvoice() {
                   }
                   name="transport_name"
                 >
-                  <Input
-                    disabled
-                    placeholder="Auto (Transport)"
-                    className="bg-gray-50! font-bold text-gray-900"
-                    style={{
-                      color: "#111827",
-                      WebkitTextFillColor: "#111827",
-                      fontWeight: 700,
-                      height: "38px",
-                      fontSize: "13px",
-                    }}
-                  />
+                  {isDirect ? (
+                    <Select
+                      ref={transportSelectRef}
+                      placeholder="Select Transport"
+                      showSearch
+                      allowClear
+                      optionFilterProp="children"
+                      className="font-semibold"
+                      style={{ height: "38px" }}
+                      onSelect={() =>
+                        setTimeout(() => lrNoRef.current?.focus(), 50)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          lrNoRef.current?.focus();
+                        }
+                      }}
+                    >
+                      {transportList.map((t, idx) => {
+                        const tName =
+                          t.registered_name || t.name || t.transport_name || "";
+                        if (!tName) return null;
+                        return (
+                          <Option key={t.id || `${tName}-${idx}`} value={tName}>
+                            {tName}
+                          </Option>
+                        );
+                      })}
+                    </Select>
+                  ) : (
+                    <Input
+                      disabled
+                      placeholder="Auto (Transport)"
+                      className="bg-gray-50! font-bold text-gray-900"
+                      style={{
+                        color: "#111827",
+                        WebkitTextFillColor: "#111827",
+                        fontWeight: 700,
+                        height: "38px",
+                        fontSize: "13px",
+                      }}
+                    />
+                  )}
                 </Form.Item>
               </Col>
 
@@ -1934,18 +2178,33 @@ export default function SaleInvoice() {
                   }
                   name="lr_no"
                 >
-                  <Input
-                    disabled
-                    placeholder="Auto (LR No)"
-                    className="bg-gray-50! font-bold text-gray-900"
-                    style={{
-                      color: "#111827",
-                      WebkitTextFillColor: "#111827",
-                      fontWeight: 700,
-                      height: "38px",
-                      fontSize: "13px",
-                    }}
-                  />
+                  {isDirect ? (
+                    <Input
+                      ref={lrNoRef}
+                      placeholder="Enter LR No"
+                      className="font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          lrDateRef.current?.focus();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <Input
+                      disabled
+                      placeholder="Auto (LR No)"
+                      className="bg-gray-50! font-bold text-gray-900"
+                      style={{
+                        color: "#111827",
+                        WebkitTextFillColor: "#111827",
+                        fontWeight: 700,
+                        height: "38px",
+                        fontSize: "13px",
+                      }}
+                    />
+                  )}
                 </Form.Item>
               </Col>
 
@@ -1958,16 +2217,36 @@ export default function SaleInvoice() {
                   }
                   name="lr_date"
                 >
-                  <AppDatePicker
-                    disabled
-                    className="w-full font-bold"
-                    style={{
-                      color: "#111827",
-                      WebkitTextFillColor: "#111827",
-                      height: "38px",
-                      fontSize: "13px",
-                    }}
-                  />
+                  {isDirect ? (
+                    <AppDatePicker
+                      ref={lrDateRef}
+                      className="w-full font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      disabledDate={(current) =>
+                        createFinancialYearDisabledDate(selectedFY)(current)
+                      }
+                      onTabComplete={() => {
+                        setTimeout(() => ewaybillNoRef.current?.focus(), 50);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          ewaybillNoRef.current?.focus();
+                        }
+                      }}
+                    />
+                  ) : (
+                    <AppDatePicker
+                      disabled
+                      className="w-full font-bold"
+                      style={{
+                        color: "#111827",
+                        WebkitTextFillColor: "#111827",
+                        height: "38px",
+                        fontSize: "13px",
+                      }}
+                    />
+                  )}
                 </Form.Item>
               </Col>
 
@@ -2094,12 +2373,15 @@ export default function SaleInvoice() {
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
                     onTabComplete={() => {
-                      setTimeout(() => focusItemField(0, "qty"), 50);
+                      setTimeout(
+                        () => focusItemField(0, isDirect ? "item_name" : "qty"),
+                        50,
+                      );
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        focusItemField(0, "qty");
+                        focusItemField(0, isDirect ? "item_name" : "qty");
                       }
                     }}
                   />
@@ -2124,16 +2406,17 @@ export default function SaleInvoice() {
                   Items Table
                 </h6>
                 <span className="text-xs text-gray-500 font-medium">
-                  Auto-populated from approved customer contracts. Edit invoice
-                  qty, rates or remove rows as needed.
+                  {isDirect
+                    ? "Direct invoice: pick each item from the Item Master, then enter qty and rate. Use + to add another item."
+                    : "Auto-populated from approved customer contracts. Edit invoice qty, rates or remove rows as needed."}
                 </span>
               </div>
 
-              {/* TABLE HEADER - 16 columns without Net Wt (Kg) & Gr Wt (Kg) */}
+              {/* TABLE HEADER - 16 columns without Net Wt (Kg) & Gr Wt (Kg) (14 for a Direct invoice) */}
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: ITEM_GRID_TEMPLATE,
+                  gridTemplateColumns: gridTemplate,
                   gap: "8px",
                   alignItems: "center",
                   paddingBottom: "8px",
@@ -2145,8 +2428,8 @@ export default function SaleInvoice() {
                 }}
               >
                 <div className="text-left">Item Name</div>
-                <div className="text-center">Souda No</div>
-                <div className="text-center">Contract Qty</div>
+                {!isDirect && <div className="text-center">Souda No</div>}
+                {!isDirect && <div className="text-center">Contract Qty</div>}
                 <div className="text-center">Invoice Qty</div>
                 <div className="text-center">Free Qty</div>
                 <div className="text-center">Unit</div>
@@ -2171,7 +2454,7 @@ export default function SaleInvoice() {
                         key={field.key}
                         style={{
                           display: "grid",
-                          gridTemplateColumns: ITEM_GRID_TEMPLATE,
+                          gridTemplateColumns: gridTemplate,
                           gap: "8px",
                           alignItems: "center",
                           marginBottom: "8px",
@@ -2194,7 +2477,11 @@ export default function SaleInvoice() {
                               className="w-full font-bold"
                               style={{ height: "36px" }}
                               onChange={(val) => {
-                                handleItemSelect(field.name, val);
+                                if (isDirect) {
+                                  handleDirectItemSelect(field.name, val);
+                                } else {
+                                  handleItemSelect(field.name, val);
+                                }
                                 setTimeout(
                                   () => focusItemField(field.name, "qty"),
                                   50
@@ -2207,19 +2494,32 @@ export default function SaleInvoice() {
                                 }
                               }}
                             >
-                              {contractItems.map((ci) => {
-                                const keyVal =
-                                  ci.sale_contract_item_id ||
-                                  ci.id ||
-                                  ci.product_id ||
-                                  ci.souda_no;
-                                return (
-                                  <Option key={keyVal} value={keyVal}>
-                                    {ci.item_name || ci.product_name} -{" "}
-                                    {ci.souda_no || "Contract"} (₹{ci.rate})
-                                  </Option>
-                                );
-                              })}
+                              {isDirect
+                                ? productList.map((p, idx) => {
+                                    const pName = p.name || p.product_name || "";
+                                    if (!pName) return null;
+                                    return (
+                                      <Option
+                                        key={p.id || `${pName}-${idx}`}
+                                        value={pName}
+                                      >
+                                        {pName}
+                                      </Option>
+                                    );
+                                  })
+                                : contractItems.map((ci) => {
+                                    const keyVal =
+                                      ci.sale_contract_item_id ||
+                                      ci.id ||
+                                      ci.product_id ||
+                                      ci.souda_no;
+                                    return (
+                                      <Option key={keyVal} value={keyVal}>
+                                        {ci.item_name || ci.product_name} -{" "}
+                                        {ci.souda_no || "Contract"} (₹{ci.rate})
+                                      </Option>
+                                    );
+                                  })}
                             </Select>
                           </Form.Item>
                           <Form.Item
@@ -2258,46 +2558,50 @@ export default function SaleInvoice() {
                           </Form.Item>
                         </div>
 
-                        {/* 2. Souda No */}
-                        <div>
-                          <Form.Item
-                            name={[field.name, "souda_no"]}
-                            style={{ marginBottom: 0 }}
-                          >
-                            <Input
-                              disabled
-                              className="w-full bg-gray-50! text-center font-bold text-gray-900"
-                              style={{
-                                color: "#111827",
-                                WebkitTextFillColor: "#111827",
-                                fontWeight: 700,
-                                height: "36px",
-                                fontSize: "13px",
-                              }}
-                            />
-                          </Form.Item>
-                        </div>
+                        {/* 2. Souda No (not used by a Direct invoice) */}
+                        {!isDirect && (
+                          <div>
+                            <Form.Item
+                              name={[field.name, "souda_no"]}
+                              style={{ marginBottom: 0 }}
+                            >
+                              <Input
+                                disabled
+                                className="w-full bg-gray-50! text-center font-bold text-gray-900"
+                                style={{
+                                  color: "#111827",
+                                  WebkitTextFillColor: "#111827",
+                                  fontWeight: 700,
+                                  height: "36px",
+                                  fontSize: "13px",
+                                }}
+                              />
+                            </Form.Item>
+                          </div>
+                        )}
 
-                        {/* 3. Contract Qty */}
-                        <div>
-                          <Form.Item
-                            name={[field.name, "actual_qty"]}
-                            style={{ marginBottom: 0 }}
-                          >
-                            <InputNumber
-                              disabled
-                              precision={2}
-                              className="w-full bg-amber-50! font-bold text-center text-amber-950 border-amber-200!"
-                              style={{
-                                color: "#78350F",
-                                WebkitTextFillColor: "#78350F",
-                                fontWeight: 700,
-                                height: "36px",
-                                fontSize: "13px",
-                              }}
-                            />
-                          </Form.Item>
-                        </div>
+                        {/* 3. Contract Qty (not used by a Direct invoice) */}
+                        {!isDirect && (
+                          <div>
+                            <Form.Item
+                              name={[field.name, "actual_qty"]}
+                              style={{ marginBottom: 0 }}
+                            >
+                              <InputNumber
+                                disabled
+                                precision={2}
+                                className="w-full bg-amber-50! font-bold text-center text-amber-950 border-amber-200!"
+                                style={{
+                                  color: "#78350F",
+                                  WebkitTextFillColor: "#78350F",
+                                  fontWeight: 700,
+                                  height: "36px",
+                                  fontSize: "13px",
+                                }}
+                              />
+                            </Form.Item>
+                          </div>
+                        )}
 
                         {/* 4. Invoice Qty */}
                         <div>
@@ -2595,7 +2899,7 @@ export default function SaleInvoice() {
                                   }}
                                 />
                               }
-                              onClick={() =>
+                              onClick={() => {
                                 add({
                                   actual_qty: 0,
                                   qty: 1,
@@ -2610,8 +2914,15 @@ export default function SaleInvoice() {
                                   total_amount: 0,
                                   net_weight_kg: 0,
                                   gross_weight_kg: 0,
-                                })
-                              }
+                                });
+                                // Direct: the new row starts at its Item Name
+                                if (isDirect) {
+                                  setTimeout(
+                                    () => focusItemField(fields.length, "item_name"),
+                                    60,
+                                  );
+                                }
+                              }}
                             />
                           </Tooltip>
                           <Tooltip title="Remove Row">
@@ -2643,7 +2954,7 @@ export default function SaleInvoice() {
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: ITEM_GRID_TEMPLATE,
+                  gridTemplateColumns: gridTemplate,
                   gap: "8px",
                   alignItems: "center",
                 }}
@@ -2656,14 +2967,18 @@ export default function SaleInvoice() {
                 </div>
 
                 {/* 2. Souda Spacer */}
-                <div className="flex items-center justify-center text-gray-400 font-bold">
-                  -
-                </div>
+                {!isDirect && (
+                  <div className="flex items-center justify-center text-gray-400 font-bold">
+                    -
+                  </div>
+                )}
 
                 {/* 3. Contract Qty Spacer */}
-                <div className="flex items-center justify-center text-gray-400 font-bold">
-                  -
-                </div>
+                {!isDirect && (
+                  <div className="flex items-center justify-center text-gray-400 font-bold">
+                    -
+                  </div>
+                )}
 
                 {/* 4. Total Invoice Qty */}
                 <div>

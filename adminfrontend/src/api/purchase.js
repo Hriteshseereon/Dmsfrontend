@@ -493,6 +493,16 @@ export const getVendorById = async (vendorId) => {
   return res.data;
 };
 
+// Next LR number for a supplier, built from the LS Serial set in Supplier Master (e.g. "LR/BHD/001").
+// Suppliers without a serial get the default "SR/HLD/0001" series.
+export const getNextPurchaseLrNo = async (vendorId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/purchase/purchase-invoices/generate-lr-number/", {
+    params: { organisation: currentOrgId, vendor: vendorId },
+  });
+  return res.data?.next_lr_no || res.data?.lr_no || "";
+};
+
 export const getVehiclePlacements = async () => {
   const { currentOrgId } = useSessionStore.getState();
   const res = await api.get("/transport/vehicle-placements/", {

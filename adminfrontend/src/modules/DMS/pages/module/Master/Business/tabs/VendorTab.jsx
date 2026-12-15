@@ -207,6 +207,7 @@ export default function VendorTab() {
     return {
       name: d.name || d.company_name,
       shortName: d.short_name,
+      lsSerial: d.ls_serial_number,
       legalName: d.legal_name,
       companyType: d.company_type,
       mobileNo1: d.mobile_no_1,
@@ -357,6 +358,8 @@ export default function VendorTab() {
     const payload = {
       name: values.name,
       short_name: values.shortName,
+      // LR serial used for this supplier's LR numbers in Purchase Invoice (blank = default SR/HLD series)
+      ls_serial_number: values.lsSerial?.toString().trim() || null,
       legal_name: values.legalName,
       company_type: values.companyType,
       mobile_no_1: values.mobileNo1?.toString(),
@@ -734,6 +737,21 @@ export default function VendorTab() {
                     className={inputClass}
                     disabled={viewMode}
                     placeholder="Add a company Short name"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="LS Serial"
+                  name="lsSerial"
+                  tooltip="Used for this supplier's LR numbers in Purchase Invoice, e.g. BHD gives LR/BHD/001. Leave blank for the default SR/HLD series."
+                  rules={[{ max: 50, message: "Max 50 characters" }]}
+                >
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="e.g. BHD or LR/BHD/"
+                    maxLength={50}
                   />
                 </Form.Item>
               </Col>

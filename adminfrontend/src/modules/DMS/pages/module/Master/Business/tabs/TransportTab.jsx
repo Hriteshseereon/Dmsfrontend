@@ -630,7 +630,10 @@ export default function TransportTab() {
                 <Form.Item
                   label="Mobile Number"
                   name="mobileNo"
-                  rules={[{ validator: phoneValidator }]}
+                  rules={[
+                    { required: true, message: "Mobile number is required" },
+                    { validator: phoneValidator },
+                  ]}
                 >
                   <Input
                     className={inputClass}
