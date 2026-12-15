@@ -42,6 +42,7 @@ import {
   getInvoiceSuppliers,
   getVendors,
   getVendorById,
+  getNextPurchaseLrNo,
   getAvailableVehicles,
   getSoudaRates,
   getFreightLocations,
@@ -94,6 +95,18 @@ const fmtDate = (d) => {
   return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
+// "One Time Transport", however it is spelled in the Transport Master ("One-Time Transport", "ONE TIME")
+const isOneTimeTransport = (name) => /one[\s_-]*time/i.test(String(name || ""));
+
+// Two-line column titles (the <br /> keeps them on two lines even though headers are no-wrap) -> narrower columns
+const twoLineTitle = (first, second) => (
+  <span className="text-amber-700 font-semibold leading-tight inline-block">
+    {first}
+    <br />
+    {second}
+  </span>
+);
+
 // Keeps every cell and header of a table on a single line
 const withNoWrap = (cols) =>
   cols.map((col) => ({
@@ -112,7 +125,22 @@ const ITEM_GRID_COLUMNS =
 // LR numbers are written like "SR/HLD/0001" - in By Contract mode the field starts with the prefix
 // and the user only types the number after it.
 const LR_PREFIX = "SR/HLD/";
-const LR_PREFIX_LOWER = LR_PREFIX.toLowerCase();
+
+// Same rules as the server: a supplier's "LS Serial" (Supplier Master) decides the LR prefix.
+//   "BHD" -> "LR/BHD/"   "LR/BHD" or "LR/BHD/" -> "LR/BHD/"   "LR/BHD/001" -> "LR/BHD/"   blank -> "SR/HLD/"
+const lrPrefixFromSerial = (serial) => {
+  const raw = String(serial || "").trim();
+  if (!raw) return LR_PREFIX;
+  const withNumber = raw.match(/^(.*\/)(\d+)$/);
+  if (withNumber) return withNumber[1].toUpperCase();
+  if (raw.includes("/")) {
+    const up = raw.toUpperCase();
+    return up.endsWith("/") ? up : `${up}/`;
+  }
+  return `LR/${raw.toUpperCase()}/`;
+};
+// A value that is only a prefix ("LR/BHD/") means no number was entered yet.
+const isBareLrPrefix = (value) => /\/$/.test(String(value || "").trim());
 
 // Item weights are held in Ton. 6 decimals keeps the grams while calculating (shown in Kg as 0.000);
 // the server columns accept only 3 Ton decimals, so the payload is rounded to that.
@@ -174,7 +202,7 @@ const lrCopyUrl = (inv) => inv?.lr_copy_url || inv?.lr_copy || null;
 // Invoices of the same supplier under the same LR No belong together; null when there is no LR No
 const lrGroupKey = (inv) => {
   const lr = String(inv.lr_no || "").trim().toLowerCase();
-  if (!lr || lr === "-" || lr === LR_PREFIX_LOWER) return null;
+  if (!lr || lr === "-" || isBareLrPrefix(lr)) return null;
   const supplier = String(inv.supplier_name || inv.vendor_name || inv.vendor || "")
     .trim()
     .toLowerCase();
@@ -230,6 +258,8 @@ export default function PurchaseInvoice() {
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
+  // Counts supplier changes so a slow "next LR No" answer for an earlier supplier is ignored
+  const lrFetchSeqRef = useRef(0);
   const lrDateRef = useRef(null);
   const transportSelectRef = useRef(null);
   const itemSelectRefs = useRef([]);
@@ -250,6 +280,10 @@ export default function PurchaseInvoice() {
   const productMasterRef = useRef(Promise.resolve(new Map()));
 
   const selectedFY = useSelectedFinancialYear();
+
+  // "One Time Transport" (a Transport Master entry for occasional transporters): its Vehicle No is typed by hand
+  const watchedTransportName = Form.useWatch("transport_name", form);
+  const isOneTimeTransportSelected = isOneTimeTransport(watchedTransportName);
 
   // Known vehicles gathered from vehicle master + available vehicles + past table data for By Contract mode
   const allKnownVehicles = useMemo(() => {
@@ -631,6 +665,15 @@ export default function PurchaseInvoice() {
     }
   };
 
+  // The supplier's own location (its city, the "Place" field) is where the goods are despatched from, so
+  // Despatch From shows it as soon as the supplier is known. By Contract also loads the Ship To list of that place.
+  const applySupplierPlaceAsDispatchFrom = (city) => {
+    const place = String(city || "").trim();
+    if (!place || form.getFieldValue("dispatch_from") === place) return;
+    form.setFieldsValue({ dispatch_from: place });
+    if (invoiceCreationMode === "by_contract") handleDispatchFromChange(place);
+  };
+
   const handleDispatchToChange = async (dispatchTo) => {
     form.setFieldsValue({
       distance_km: undefined,
@@ -800,6 +843,22 @@ export default function PurchaseInvoice() {
       supplier_gst: supplierGst,
       place: supplierCity,
     });
+    applySupplierPlaceAsDispatchFrom(supplierCity);
+
+    // By Contract: LR No follows the supplier's LS Serial (Supplier Master). The prefix shows at once;
+    // the next free number from the server is added after it unless the user has already typed.
+    if (invoiceCreationMode === "by_contract") {
+      const lrSeq = ++lrFetchSeqRef.current;
+      const lrPrefix = lrPrefixFromSerial(selectedSupplier.ls_serial_number);
+      form.setFieldsValue({ lr_no: lrPrefix });
+      getNextPurchaseLrNo(supplierId)
+        .then((nextLr) => {
+          if (lrSeq !== lrFetchSeqRef.current || !nextLr) return;
+          if (String(form.getFieldValue("lr_no") || "") !== lrPrefix) return;
+          form.setFieldsValue({ lr_no: nextLr });
+        })
+        .catch((err) => console.warn("Could not fetch next LR No:", err));
+    }
 
     // If GST number or City is still missing, fetch vendor details directly by ID
     if (!supplierGst || !supplierCity) {
@@ -830,6 +889,7 @@ export default function PurchaseInvoice() {
             supplier_gst: supplierGst,
             place: supplierCity,
           });
+          if (freshCity) applySupplierPlaceAsDispatchFrom(freshCity);
         }
       } catch (err) {
         console.warn("Could not fetch full vendor details:", err);
@@ -1080,23 +1140,24 @@ export default function PurchaseInvoice() {
       await fetchSoudaRatesForItems(supplierId, populatedItems);
     }
 
-    // Fetch freight locations, defaulting dispatch_from to "Haldia"
+    // Fetch freight locations; without one, Despatch From is the supplier's location ("Haldia" if even that is unknown)
+    const supplierPlace = String(form.getFieldValue("place") || "").trim() || "Haldia";
     try {
       const freightRes = await getFreightLocations(matchedVehicle.place);
       if (freightRes?.data) {
         form.setFieldsValue({
-          dispatch_from: freightRes.data.dispatch_from || "Haldia",
+          dispatch_from: freightRes.data.dispatch_from || supplierPlace,
           ship_to: freightRes.data.ship_to || "",
         });
       } else {
         form.setFieldsValue({
-          dispatch_from: "Haldia",
+          dispatch_from: supplierPlace,
         });
       }
     } catch (error) {
       console.error("Error loading freight locations:", error);
       form.setFieldsValue({
-        dispatch_from: "Haldia",
+        dispatch_from: supplierPlace,
       });
     }
 
@@ -1903,6 +1964,8 @@ export default function PurchaseInvoice() {
       invoice_no: record.invoice_no || "",
       invoice_date: parseApiDate(record.invoice_date),
       payment_due_date: parseApiDate(record.payment_due_date),
+      // Read only: the date the In-Transit screen received this invoice on (empty until then)
+      invoice_receiving_date: fmtDate(record.invoice_receiving_date || record.stock_received_on).replace(/^-$/, ""),
       dispatch_from: record.dispatch_from || "Haldia",
       ship_to: record.ship_to || "",
       dispatch_from_pincode: record.dispatch_from_pincode || undefined,
@@ -2062,8 +2125,7 @@ export default function PurchaseInvoice() {
 
       // "SR/HLD/" alone means the user never typed a number - do not save the bare prefix as an LR No
       const lrNoVal = String(values.lr_no || "").trim();
-      const lrNoToSave =
-        lrNoVal && lrNoVal.toLowerCase() !== LR_PREFIX_LOWER ? lrNoVal : null;
+      const lrNoToSave = lrNoVal && !isBareLrPrefix(lrNoVal) ? lrNoVal : null;
 
       const formattedPayload = {
         invoice_type: invoiceCreationMode,
@@ -2387,14 +2449,12 @@ export default function PurchaseInvoice() {
         `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Net Wt (Ton)</span>,
+      title: twoLineTitle("Total Net Wt", "(Ton)"),
       dataIndex: "total_net_weight",
       render: (val) => (val === null || val === undefined || val === "" ? "-" : val),
     },
     {
-      title: (
-        <span className="text-amber-700 font-semibold">Payment Due Date</span>
-      ),
+      title: twoLineTitle("Payment", "Due Date"),
       dataIndex: "payment_due_date",
       render: (val) => fmtDate(val),
     },
@@ -2579,13 +2639,11 @@ export default function PurchaseInvoice() {
         `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Net Wt (Ton)</span>,
+      title: twoLineTitle("Total Net Wt", "(Ton)"),
       dataIndex: "total_net_weight",
     },
     {
-      title: (
-        <span className="text-amber-700 font-semibold">Payment Due Date</span>
-      ),
+      title: twoLineTitle("Payment", "Due Date"),
       dataIndex: "payment_due_date",
       render: (val) => fmtDate(val),
     },
@@ -3034,13 +3092,13 @@ export default function PurchaseInvoice() {
                     placeholder={
                       invoiceCreationMode === "by_contract" ? "Enter LR No" : "-"
                     }
-                    // Tabbing into an input selects its text; typing would then wipe the "SR/HLD/" prefix.
-                    // Keep the prefix and put the cursor after it instead.
+                    // Tabbing into an input selects its text; typing would then wipe the supplier's prefix
+                    // ("SR/HLD/", "LR/BHD/"...). Keep the prefix and put the cursor after it instead.
                     onFocus={(e) => {
                       const el = e.target;
                       if (
                         invoiceCreationMode === "by_contract" &&
-                        String(el.value || "").toLowerCase().startsWith(LR_PREFIX_LOWER)
+                        /^[A-Za-z0-9 _-]+\//.test(String(el.value || ""))
                       ) {
                         setTimeout(() => {
                           try {
@@ -3126,6 +3184,11 @@ export default function PurchaseInvoice() {
                       className="w-full font-bold text-gray-900"
                       onChange={(val) => {
                         form.setFieldsValue({ transport_name: val });
+                        // Moving to / from One Time Transport swaps the Vehicle No between a list and a typed
+                        // box, so the vehicle of the other kind of transport is dropped
+                        if (isOneTimeTransport(val) !== isOneTimeTransportSelected) {
+                          form.setFieldsValue({ vehicle_no: undefined });
+                        }
                         // antd clears its own search box on select but never calls onSearch(""), so the
                         // typed text must be dropped here or onBlur would overwrite the picked option.
                         setCustomTransporterInput("");
@@ -3191,8 +3254,34 @@ export default function PurchaseInvoice() {
                   rules={[
                     { required: true, message: "Vehicle No is required" },
                   ]}
+                  normalize={
+                    invoiceCreationMode === "by_contract" && isOneTimeTransportSelected
+                      ? (v) => String(v ?? "").toUpperCase()
+                      : undefined
+                  }
                 >
-                  {invoiceCreationMode === "by_contract" ? (
+                  {invoiceCreationMode === "by_contract" && isOneTimeTransportSelected ? (
+                    // One Time Transport has no vehicles of its own: the number is typed in
+                    <Input
+                      ref={vehicleSelectRef}
+                      placeholder="Type Vehicle No"
+                      allowClear
+                      maxLength={20}
+                      className="font-bold text-gray-900 border-amber-300!"
+                      style={{ color: "#111827", WebkitTextFillColor: "#111827", fontWeight: 700 }}
+                      disabled={!form.getFieldValue("vendor")}
+                      // Enter moves on when released (key-up): E-waybill No itself moves on at Enter key-up, so
+                      // advancing on key-down would carry straight through to E-waybill Date
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.preventDefault();
+                      }}
+                      onKeyUp={(e) => {
+                        if (e.key === "Enter" && String(e.target.value || "").trim()) {
+                          ewaybillNoRef.current?.focus();
+                        }
+                      }}
+                    />
+                  ) : invoiceCreationMode === "by_contract" ? (
                     <Select
                       ref={vehicleSelectRef}
                       placeholder="Select or Search Vehicle No"
@@ -3305,7 +3394,7 @@ export default function PurchaseInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
+              <Col span={3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold">
@@ -3360,7 +3449,7 @@ export default function PurchaseInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
+              <Col span={3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold">
@@ -3403,7 +3492,7 @@ export default function PurchaseInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
+              <Col span={3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold">
@@ -3429,6 +3518,26 @@ export default function PurchaseInvoice() {
                         setTimeout(() => rateSelectRefs.current[0]?.focus(), 50);
                       }
                     }}
+                  />
+                </Form.Item>
+              </Col>
+
+              {/* Filled by the In-Transit screen when the invoice is received; never typed here */}
+              <Col span={3}>
+                <Form.Item
+                  label={
+                    <span className="text-amber-700 font-semibold">
+                      Receiving Date
+                    </span>
+                  }
+                  name="invoice_receiving_date"
+                  tooltip="Set when the invoice is received in Purchase In-Transit"
+                >
+                  <Input
+                    disabled
+                    placeholder="Not received yet"
+                    className="bg-gray-50! font-bold text-gray-900"
+                    style={{ color: "#111827", WebkitTextFillColor: "#111827", fontWeight: 700 }}
                   />
                 </Form.Item>
               </Col>
@@ -4643,6 +4752,12 @@ export default function PurchaseInvoice() {
                   ) : (
                     <Tag color="error">Pending</Tag>
                   )}
+                </div>
+              </Col>
+              <Col span={4}>
+                <Text type="secondary">Receiving Date: </Text>
+                <div className="font-semibold">
+                  {fmtDate(viewRecord.invoice_receiving_date || viewRecord.stock_received_on)}
                 </div>
               </Col>
             </Row>

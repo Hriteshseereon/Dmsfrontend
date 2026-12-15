@@ -23,6 +23,8 @@ import {
   CalendarOutlined,
   ApartmentOutlined,
   ShopOutlined,
+  CarOutlined,
+  InboxOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { exportToExcel } from "../../../../../utils/exportToExcel";
@@ -30,8 +32,9 @@ import {
   getStockStatusSuppliers,
   getStockStatusReport,
   getSummaryStockStatementReport,
-  getSaleInvoicePlants,
 } from "../../../../../api/sales";
+// The same depot / branch list the Receive form of the In-Transit screen uses
+import { getDepoDetails } from "../../../../../api/purchase";
 import AppDatePicker from "../../../../../components/AppDatePicker";
 import useSessionStore from "../../../../../store/sessionStore";
 import { useSelectedFinancialYear } from "../../../../../utils/financialYearValidation";
@@ -48,6 +51,48 @@ const extractArray = (res) => {
   if (Array.isArray(res?.data?.data)) return res.data.data;
   return [];
 };
+
+// Supplier filter value that means "every supplier" (no supplier is sent to the API)
+const ALL_SUPPLIERS = "ALL";
+
+// 0 -> A, 1 -> B ... 25 -> Z, 26 -> AA
+const groupLetter = (index) => {
+  let n = index;
+  let out = "";
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+};
+
+// Depots / branches as the Receive form lists them: { id, name, short_name }
+const normalizeDepots = (res) =>
+  extractArray(res)
+    .map((d, index) => {
+      if (typeof d === "string") return { id: d, name: d, short_name: "" };
+      const name =
+        d.name ||
+        d.depot_name ||
+        d.branch_name ||
+        d.depo_name ||
+        d.title ||
+        d.depot?.name ||
+        d.branch?.name ||
+        "";
+      const short_name =
+        d.short_name ||
+        d.branch_short_name ||
+        d.depot_short_name ||
+        d.code ||
+        d.depot?.short_name ||
+        d.branch?.short_name ||
+        "";
+      const id =
+        d.id || d.branch_id || d.depot_id || d.depo_id || d.pk || name || `depo_${index}`;
+      return { id, name, short_name };
+    })
+    .filter((d) => Boolean(d.name));
 
 const formatNum = (val, decimals = 3) => {
   if (val === null || val === undefined || val === "") return "-";
@@ -73,8 +118,10 @@ export default function StockReport() {
   const currentOrgId = useSessionStore((state) => state.currentOrgId);
   const selectedFY = useSelectedFinancialYear();
 
-  // Active Tab: "status" (Stock Status as on Date) | "summary" (Summary Stock Statement)
-  const [activeTab, setActiveTab] = useState("status");
+  // Active Tab: "intransit" (goods still on the vehicle) | "physical" (received, not yet sold)
+  // | "summary" (Summary Stock Statement)
+  const [activeTab, setActiveTab] = useState("intransit");
+  const isStockTab = activeTab === "intransit" || activeTab === "physical";
 
   // Master Dropdown State
   const [suppliers, setSuppliers] = useState([]);
@@ -82,7 +129,7 @@ export default function StockReport() {
   const [loadingMasters, setLoadingMasters] = useState(false);
 
   // Common Filter State
-  const [selectedSupplier, setSelectedSupplier] = useState(undefined);
+  const [selectedSupplier, setSelectedSupplier] = useState(ALL_SUPPLIERS);
   const [selectedPlant, setSelectedPlant] = useState("direct");
 
   // Tab 1 (Stock Status) Filters & Data
@@ -104,48 +151,23 @@ export default function StockReport() {
   const loadMasters = async () => {
     setLoadingMasters(true);
     try {
-      const [supRes, plantRes] = await Promise.allSettled([
+      const [supRes, depoRes] = await Promise.allSettled([
         getStockStatusSuppliers(),
-        getSaleInvoicePlants(),
+        getDepoDetails(),
       ]);
 
+      // Suppliers: "All" is the default (see the Select), so nothing is auto-selected here
       if (supRes.status === "fulfilled" && supRes.value) {
-        const supList = extractArray(supRes.value);
-        setSuppliers(supList);
-        if (supList.length > 0 && !selectedSupplier) {
-          const firstSup = supList[0];
-          const supName =
-            firstSup.supplier_name ||
-            firstSup.name ||
-            firstSup.business_name ||
-            firstSup.company_name;
-          setSelectedSupplier(supName);
-        }
+        setSuppliers(extractArray(supRes.value));
       }
 
-      if (plantRes.status === "fulfilled" && plantRes.value) {
-        const pList = extractArray(plantRes.value);
-        const hasDirect = pList.some(
-          (p) =>
-            String(p.id).toLowerCase() === "direct" ||
-            String(p.name).toLowerCase() === "direct" ||
-            p.is_direct === true
-        );
-        const formattedPlants = hasDirect
-          ? pList
-          : [
-              {
-                id: "direct",
-                name: "Direct",
-                code: "INV",
-                short_name: "Direct",
-                is_direct: true,
-                type: "DIRECT",
-              },
-              ...pList,
-            ];
-        setPlants(formattedPlants);
-      }
+      // Direct + the depots that the Receive form offers
+      const depots =
+        depoRes.status === "fulfilled" && depoRes.value ? normalizeDepots(depoRes.value) : [];
+      setPlants([
+        { id: "direct", name: "Direct", short_name: "Direct", is_direct: true },
+        ...depots.filter((d) => String(d.name).toLowerCase() !== "direct"),
+      ]);
     } catch (err) {
       console.error("Error loading stock report masters:", err);
     } finally {
@@ -153,29 +175,30 @@ export default function StockReport() {
     }
   };
 
-  /* ---------------- FETCH STOCK STATUS DATA (TAB 1) ---------------- */
-  const fetchStockStatus = async () => {
-    if (!selectedSupplier) {
-      message.warning("Please select a Company / Supplier Name");
-      return;
+  // Filters shared by every report: supplier (omitted for "All"), Direct / depot
+  const buildCommonParams = () => {
+    const isDirect =
+      String(selectedPlant).toLowerCase() === "direct" || selectedPlant === undefined;
+    const plantObj = plants.find((p) => String(p.id || p.name) === String(selectedPlant));
+    const params = {
+      plant_name: isDirect ? "Direct" : plantObj?.name || selectedPlant || "Depo",
+      is_direct: isDirect,
+    };
+    if (!isDirect && plantObj?.id) params.depo_id = plantObj.id;
+    if (selectedSupplier && selectedSupplier !== ALL_SUPPLIERS) {
+      params.supplier_name = selectedSupplier;
     }
+    return params;
+  };
 
+  /* ---------------- FETCH IN-TRANSIT / PHYSICAL STOCK (as on date) ---------------- */
+  const fetchStockStatus = async (stockType = activeTab) => {
     setLoadingStatus(true);
     try {
-      const isDirect =
-        String(selectedPlant).toLowerCase() === "direct" ||
-        selectedPlant === undefined;
-      const plantObj = plants.find(
-        (p) => String(p.id || p.name) === String(selectedPlant)
-      );
-      const plantName = isDirect
-        ? "Direct"
-        : plantObj?.name || selectedPlant || "Depo";
-
       const params = {
-        supplier_name: selectedSupplier,
-        plant_name: plantName,
-        is_direct: isDirect,
+        ...buildCommonParams(),
+        // intransit = still on the vehicle, physical = received and not yet sold
+        stock_type: stockType === "physical" ? "physical" : "intransit",
         as_on_date: asOnDate ? asOnDate.format("YYYY-MM-DD") : dayjs().format("YYYY-MM-DD"),
       };
 
@@ -193,10 +216,6 @@ export default function StockReport() {
 
   /* ---------------- FETCH SUMMARY STOCK STATEMENT (TAB 2) ---------------- */
   const fetchSummaryStatement = async () => {
-    if (!selectedSupplier) {
-      message.warning("Please select a Company / Supplier Name");
-      return;
-    }
     if (!fromDate || !toDate) {
       message.warning("Please select From Date and To Date");
       return;
@@ -204,20 +223,8 @@ export default function StockReport() {
 
     setLoadingSummary(true);
     try {
-      const isDirect =
-        String(selectedPlant).toLowerCase() === "direct" ||
-        selectedPlant === undefined;
-      const plantObj = plants.find(
-        (p) => String(p.id || p.name) === String(selectedPlant)
-      );
-      const plantName = isDirect
-        ? "Direct"
-        : plantObj?.name || selectedPlant || "Depo";
-
       const params = {
-        supplier_name: selectedSupplier,
-        plant_name: plantName,
-        is_direct: isDirect,
+        ...buildCommonParams(),
         from_date: fromDate.format("YYYY-MM-DD"),
         to_date: toDate.format("YYYY-MM-DD"),
       };
@@ -234,16 +241,39 @@ export default function StockReport() {
     }
   };
 
-  // Auto-fetch when supplier or active tab is ready
+  // Auto-fetch when the tab or a filter changes (the date too, so the report follows the chosen date).
+  // Wait for the Direct / depot list so a depot id is available for the filter.
+  const asOnKey = asOnDate ? asOnDate.format("YYYY-MM-DD") : "";
   useEffect(() => {
-    if (selectedSupplier) {
-      if (activeTab === "status") {
-        fetchStockStatus();
-      } else {
-        fetchSummaryStatement();
-      }
+    if (plants.length === 0) return;
+    if (isStockTab) {
+      fetchStockStatus(activeTab);
+    } else {
+      fetchSummaryStatement();
     }
-  }, [activeTab, selectedSupplier, selectedPlant]);
+  }, [activeTab, selectedSupplier, selectedPlant, asOnKey, plants.length]);
+
+  // Letters A, B, C ... for the groups and one running serial number (1, 2, 3 ...) over all items
+  const reportGroups = useMemo(() => {
+    let serial = 0;
+    return (statusData?.groups || []).map((grp, gIdx) => ({
+      ...grp,
+      letter: groupLetter(gIdx),
+      items: (grp.items || []).map((it) => ({ ...it, display_sl: ++serial })),
+    }));
+  }, [statusData]);
+  const summaryGroups = useMemo(() => {
+    let serial = 0;
+    return (summaryData?.groups || []).map((grp, gIdx) => ({
+      ...grp,
+      letter: groupLetter(gIdx),
+      items: (grp.items || []).map((it) => ({ ...it, display_sl: ++serial })),
+    }));
+  }, [summaryData]);
+
+  const stockTitle = activeTab === "physical" ? "PHYSICAL STOCK" : "IN-TRANSIT STOCK";
+  const supplierLabel =
+    selectedSupplier && selectedSupplier !== ALL_SUPPLIERS ? selectedSupplier : "All Suppliers";
 
   /* ---------------- EXCEL EXPORT HANDLERS ---------------- */
   const exportStockStatusExcel = () => {
@@ -253,11 +283,11 @@ export default function StockReport() {
     }
 
     const rows = [];
-    statusData.groups.forEach((grp) => {
-      // Group Header row
+    reportGroups.forEach((grp) => {
+      // Group Header row: the group letter (A, B, C ...) on the left
       rows.push({
-        "SL. NO.": `[ GROUP: ${grp.group_name} ]`,
-        "ITEM NAME / FLAVOUR": "",
+        "SL. NO.": grp.letter,
+        "ITEM NAME / FLAVOUR": grp.group_name,
         UNIT: "",
         "QTY.": "",
         AMOUNT: "",
@@ -269,7 +299,7 @@ export default function StockReport() {
 
       (grp.items || []).forEach((it) => {
         rows.push({
-          "SL. NO.": it.sl_no,
+          "SL. NO.": it.display_sl,
           "ITEM NAME / FLAVOUR": it.item_name,
           UNIT: it.unit,
           "QTY.": Number(it.qty || 0),
@@ -298,8 +328,8 @@ export default function StockReport() {
 
     exportToExcel(
       rows,
-      `Stock_Status_${asOnDate.format("DD_MM_YYYY")}`,
-      "StockStatus"
+      `${activeTab === "physical" ? "Physical" : "In_Transit"}_Stock_${asOnDate.format("DD_MM_YYYY")}`,
+      activeTab === "physical" ? "PhysicalStock" : "InTransitStock"
     );
   };
 
@@ -310,10 +340,10 @@ export default function StockReport() {
     }
 
     const rows = [];
-    summaryData.groups.forEach((grp) => {
+    summaryGroups.forEach((grp) => {
       rows.push({
-        "SL. NO.": `[ GROUP: ${grp.group_name} ]`,
-        "ITEM NAME / FLAVOUR": "",
+        "SL. NO.": grp.letter,
+        "ITEM NAME / FLAVOUR": grp.group_name,
         UNIT: "",
         "OB QTY": "",
         "RECEIPT QTY": "",
@@ -326,7 +356,7 @@ export default function StockReport() {
 
       (grp.items || []).forEach((it) => {
         rows.push({
-          "SL. NO.": it.sl_no,
+          "SL. NO.": it.display_sl,
           "ITEM NAME / FLAVOUR": it.item_name,
           UNIT: it.unit,
           "OB QTY": Number(it.ob_qty || 0),
@@ -393,7 +423,7 @@ export default function StockReport() {
           <div className="flex items-center gap-3">
             <span className="font-extrabold text-amber-900 text-base flex items-center gap-2">
               <FileTextOutlined className="text-amber-600" />
-              IN-TRANSIT STOCK REPORTS
+              STOCK REPORTS
             </span>
             <Tag color="orange" className="font-bold text-xs uppercase px-2 py-0.5 border-amber-400">
               Live Balance
@@ -406,11 +436,20 @@ export default function StockReport() {
             className="stock-report-tabs mb-[-8px]"
             items={[
               {
-                key: "status",
+                key: "intransit",
                 label: (
                   <span className="font-bold flex items-center gap-1.5 px-1">
-                    <CalendarOutlined />
-                    Stock Status as on Date
+                    <CarOutlined />
+                    In-Transit Stock
+                  </span>
+                ),
+              },
+              {
+                key: "physical",
+                label: (
+                  <span className="font-bold flex items-center gap-1.5 px-1">
+                    <InboxOutlined />
+                    Physical Stock
                   </span>
                 ),
               },
@@ -452,6 +491,9 @@ export default function StockReport() {
                 onChange={(val) => setSelectedSupplier(val)}
                 loading={loadingMasters}
               >
+                <Option key="__all__" value={ALL_SUPPLIERS}>
+                  All
+                </Option>
                 {suppliers.map((s, idx) => {
                   const sName =
                     s.supplier_name ||
@@ -504,7 +546,7 @@ export default function StockReport() {
           </Col>
 
           {/* 3. Date Selection (Single date for Tab 1 vs Date Range for Tab 2) */}
-          {activeTab === "status" ? (
+          {isStockTab ? (
             <Col xs={24} sm={12} md={5}>
               <div>
                 <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
@@ -556,23 +598,23 @@ export default function StockReport() {
           )}
 
           {/* Action Buttons */}
-          <Col xs={24} sm={12} md={activeTab === "status" ? 7 : 6} className="text-right">
+          <Col xs={24} sm={12} md={isStockTab ? 7 : 6} className="text-right">
             <Space>
               <Button
                 type="primary"
                 icon={<SearchOutlined />}
                 className="bg-amber-500! hover:bg-amber-600! border-none! font-semibold"
                 style={{ height: "38px" }}
-                loading={activeTab === "status" ? loadingStatus : loadingSummary}
-                onClick={activeTab === "status" ? fetchStockStatus : fetchSummaryStatement}
+                loading={isStockTab ? loadingStatus : loadingSummary}
+                onClick={() => (isStockTab ? fetchStockStatus(activeTab) : fetchSummaryStatement())}
               >
-                {activeTab === "status" ? "Generate Report" : "Generate Statement"}
+                {isStockTab ? "Generate Report" : "Generate Statement"}
               </Button>
               <Button
                 icon={<DownloadOutlined />}
                 className="border-amber-400! text-amber-700! hover:bg-amber-100! font-semibold"
                 style={{ height: "38px" }}
-                onClick={activeTab === "status" ? exportStockStatusExcel : exportSummaryStatementExcel}
+                onClick={isStockTab ? exportStockStatusExcel : exportSummaryStatementExcel}
               >
                 Export
               </Button>
@@ -590,7 +632,7 @@ export default function StockReport() {
       {/* ------------------------------------------------------------- */}
       {/* TAB 1: STOCK STATUS AS ON DATE TABLE VIEW (MATCHING IMAGE 1) */}
       {/* ------------------------------------------------------------- */}
-      {activeTab === "status" && (
+      {isStockTab && (
         <Card
           size="small"
           className="border-2 border-amber-400 shadow-md bg-white print-container overflow-hidden"
@@ -598,16 +640,21 @@ export default function StockReport() {
         >
           {loadingStatus ? (
             <div className="py-20 text-center">
-              <Spin size="large" tip="Loading in-transit stock status..." />
+              <Spin
+                size="large"
+                tip={`Loading ${activeTab === "physical" ? "physical" : "in-transit"} stock...`}
+              />
             </div>
-          ) : !statusData || !Array.isArray(statusData.groups) || statusData.groups.length === 0 ? (
+          ) : reportGroups.length === 0 ? (
             <div className="py-16 text-center">
               <Empty
                 description={
                   <div className="text-gray-600 font-medium">
-                    No stock in transit found for{" "}
-                    <strong className="text-amber-800">{selectedSupplier || "selected company"}</strong>{" "}
-                    on {asOnDate ? asOnDate.format("DD-MM-YYYY") : "selected date"}.
+                    {activeTab === "physical"
+                      ? "No physical stock found for "
+                      : "No stock in transit found for "}
+                    <strong className="text-amber-800">{supplierLabel}</strong>{" "}
+                    as on {asOnDate ? asOnDate.format("DD-MM-YYYY") : "selected date"}.
                   </div>
                 }
               />
@@ -650,7 +697,9 @@ export default function StockReport() {
               >
                 COMPANY NAME :{" "}
                 <span style={{ color: "#431407", fontWeight: 900 }}>
-                  {statusData.company_name || selectedSupplier}
+                  {selectedSupplier && selectedSupplier !== ALL_SUPPLIERS
+                    ? statusData.company_name || selectedSupplier
+                    : supplierLabel}
                 </span>
                 {statusData.depo_name && (
                   <span className="ml-4 text-amber-900 font-bold">
@@ -673,7 +722,7 @@ export default function StockReport() {
                   color: "#92400E",
                 }}
               >
-                <span>STOCK STATUS AS ON DT.</span>
+                <span>{stockTitle} AS ON DT.</span>
                 <span className="font-mono font-extrabold text-amber-950">
                   DATE: {asOnDate ? asOnDate.format("DD-MM-YYYY") : statusData.as_on_date || "-"}
                 </span>
@@ -729,16 +778,26 @@ export default function StockReport() {
                     </tr>
                   </thead>
                   <tbody>
-                    {statusData.groups.map((grp, gIdx) => (
+                    {reportGroups.map((grp, gIdx) => (
                       <React.Fragment key={grp.group_name || gIdx}>
-                        {/* Group Header Row (Light Green Background matching Image 1) */}
+                        {/* Group Header Row: group letter (A, B, C ...) on the left, then the group name */}
                         <tr style={{ backgroundColor: "#BBF7D0", fontWeight: 900, color: "#14532D" }}>
                           <td
-                            colSpan={9}
+                            style={{
+                              border: "1px solid #86EFAC",
+                              padding: "6px 4px",
+                              textAlign: "center",
+                              fontSize: "14px",
+                            }}
+                          >
+                            {grp.letter}
+                          </td>
+                          <td
+                            colSpan={8}
                             style={{
                               border: "1px solid #86EFAC",
                               padding: "6px 12px",
-                              textAlign: "center",
+                              textAlign: "left",
                               fontSize: "13px",
                               letterSpacing: "0.5px",
                             }}
@@ -747,10 +806,10 @@ export default function StockReport() {
                           </td>
                         </tr>
 
-                        {/* Group Items */}
+                        {/* Group Items (running serial number 1, 2, 3 ...) */}
                         {(grp.items || []).map((it) => (
                           <tr
-                            key={`${it.sl_no}-${it.item_name}`}
+                            key={`${it.display_sl}-${it.item_name}`}
                             className="hover:bg-amber-50/50 transition-colors"
                           >
                             <td
@@ -762,7 +821,7 @@ export default function StockReport() {
                                 color: "#374151",
                               }}
                             >
-                              {it.sl_no}
+                              {it.display_sl}
                             </td>
                             <td
                               style={{
@@ -965,7 +1024,7 @@ export default function StockReport() {
                 description={
                   <div className="text-gray-600 font-medium">
                     No summary stock movements found for{" "}
-                    <strong className="text-amber-800">{selectedSupplier || "selected company"}</strong>{" "}
+                    <strong className="text-amber-800">{supplierLabel}</strong>{" "}
                     between {fromDate ? fromDate.format("DD-MM-YYYY") : "-"} and{" "}
                     {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
                   </div>
@@ -1010,7 +1069,9 @@ export default function StockReport() {
               >
                 COMPANY NAME :{" "}
                 <span style={{ color: "#431407", fontWeight: 900 }}>
-                  {summaryData.company_name || selectedSupplier}
+                  {selectedSupplier && selectedSupplier !== ALL_SUPPLIERS
+                    ? summaryData.company_name || selectedSupplier
+                    : supplierLabel}
                 </span>
                 {summaryData.depo_name && (
                   <span className="ml-4 text-amber-900 font-bold">
@@ -1093,16 +1154,26 @@ export default function StockReport() {
                     </tr>
                   </thead>
                   <tbody>
-                    {summaryData.groups.map((grp, gIdx) => (
+                    {summaryGroups.map((grp, gIdx) => (
                       <React.Fragment key={grp.group_name || gIdx}>
-                        {/* Group Header Row */}
+                        {/* Group Header Row: group letter on the left, then the group name */}
                         <tr style={{ backgroundColor: "#BBF7D0", fontWeight: 900, color: "#14532D" }}>
                           <td
-                            colSpan={10}
+                            style={{
+                              border: "1px solid #86EFAC",
+                              padding: "6px 4px",
+                              textAlign: "center",
+                              fontSize: "14px",
+                            }}
+                          >
+                            {grp.letter}
+                          </td>
+                          <td
+                            colSpan={9}
                             style={{
                               border: "1px solid #86EFAC",
                               padding: "6px 12px",
-                              textAlign: "center",
+                              textAlign: "left",
                               fontSize: "13px",
                               letterSpacing: "0.5px",
                             }}
@@ -1114,7 +1185,7 @@ export default function StockReport() {
                         {/* Items Rows */}
                         {(grp.items || []).map((it) => (
                           <tr
-                            key={`${it.sl_no}-${it.item_name}`}
+                            key={`${it.display_sl}-${it.item_name}`}
                             className="hover:bg-amber-50/50 transition-colors"
                           >
                             <td
@@ -1126,7 +1197,7 @@ export default function StockReport() {
                                 color: "#374151",
                               }}
                             >
-                              {it.sl_no}
+                              {it.display_sl}
                             </td>
                             <td
                               style={{
