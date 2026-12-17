@@ -1,8 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Table, Input, Select, InputNumber, Button, Tooltip, message } from "antd";
-import { SearchOutlined, InfoCircleOutlined } from "@ant-design/icons";
+import {
+  SearchOutlined,
+  InfoCircleOutlined,
+  HistoryOutlined,
+} from "@ant-design/icons";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useProductPrice } from "@/queries/useProductPrice";
+import { getPriceAuditLogs } from "@/api/product";
+import PriceHistoryModal, { fmtPrice } from "./PriceHistoryModal";
+
+const PRICE_AUDIT_QUERY_KEY = "price-audit-logs";
 
 const toNumber = (v) =>
   v === null || v === undefined || v === "" ? null : Number(v);
@@ -13,7 +22,7 @@ const toNumber = (v) =>
  * Uses the same per-product price API / hook as before — only the layout changed.
  * React-query caches each product's price, so rows don't refetch needlessly.
  */
-function PriceRowEditor({ item }) {
+function PriceRowEditor({ item, onHistory, onUpdated }) {
   const { priceData, isLoading, updatePrice, isUpdating } = useProductPrice(
     item.id,
   );
@@ -45,6 +54,7 @@ function PriceRowEditor({ item }) {
       {
         onSuccess: () => {
           message.success(`Price updated for ${item.name} ✅`);
+          onUpdated?.(); // refresh "last updated" info
         },
         onError: () => {
           message.error(`Failed to update price for ${item.name}`);
@@ -77,6 +87,13 @@ function PriceRowEditor({ item }) {
         Update
       </Button>
 
+      <Tooltip title="Price History">
+        <HistoryOutlined
+          className="text-green-600 cursor-pointer hover:text-green-800"
+          onClick={() => onHistory?.(item)}
+        />
+      </Tooltip>
+
       {unitPrices.length > 0 && (
         <Tooltip
           title={
@@ -101,6 +118,25 @@ export default function PriceManagementTab({ items, loading = false }) {
   const [search, setSearch] = useState("");
   const [selectedGroupFilter, setSelectedGroupFilter] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState({});
+  const [historyItem, setHistoryItem] = useState(null);
+
+  /* ================= LAST PRICE CHANGE PER ITEM ================= */
+  const queryClient = useQueryClient();
+  const { data: auditLogs } = useQuery({
+    queryKey: [PRICE_AUDIT_QUERY_KEY],
+    queryFn: () => getPriceAuditLogs(),
+  });
+  const refreshAuditLogs = () =>
+    queryClient.invalidateQueries({ queryKey: [PRICE_AUDIT_QUERY_KEY] });
+
+  // API returns newest first -> the first log seen for a product is its latest
+  const latestLogByProduct = useMemo(() => {
+    const map = {};
+    (auditLogs || []).forEach((log) => {
+      if (!map[log.product]) map[log.product] = log;
+    });
+    return map;
+  }, [auditLogs]);
 
   /* ================= GROUP COLLAPSE (same as Item Master) ================= */
   const toggleGroupCollapse = (groupName) => {
@@ -198,7 +234,7 @@ export default function PriceManagementTab({ items, loading = false }) {
   }, [filteredData, collapsedGroups]);
 
   /* ================= TABLE COLUMNS ================= */
-  const COLUMN_COUNT = 8; // group-header row spans all columns
+  const COLUMN_COUNT = 9; // group-header row spans all columns
   const hideOnGroupHeader = (record) =>
     record.isGroupHeader ? { colSpan: 0 } : {};
   const headerTitle = (text) => (
@@ -288,7 +324,34 @@ export default function PriceManagementTab({ items, loading = false }) {
       width: 300,
       onCell: hideOnGroupHeader,
       render: (_, record) =>
-        record.isGroupHeader ? null : <PriceRowEditor item={record} />,
+        record.isGroupHeader ? null : (
+          <PriceRowEditor
+            item={record}
+            onHistory={setHistoryItem}
+            onUpdated={refreshAuditLogs}
+          />
+        ),
+    },
+    {
+      title: headerTitle("Last Price Update"),
+      width: 210,
+      onCell: hideOnGroupHeader,
+      render: (_, record) => {
+        if (record.isGroupHeader) return null;
+        const log = latestLogByProduct[record.id];
+        if (!log) return <span className="text-gray-400">No change yet</span>;
+        return (
+          <div className="leading-tight">
+            <div className="font-medium">
+              {log.action === "DELETED" ? "Removed" : fmtPrice(log.new_final_price)}
+            </div>
+            <div className="text-xs text-gray-500">
+              {log.changed_at}
+              {log.changed_by_name ? ` · ${log.changed_by_name}` : ""}
+            </div>
+          </div>
+        );
+      },
     },
   ];
 
@@ -408,8 +471,14 @@ export default function PriceManagementTab({ items, loading = false }) {
         dataSource={tableData}
         loading={loading}
         pagination={false}
-        scroll={{ x: 1000 }}
+        scroll={{ x: 1200 }}
         style={{ marginTop: 16 }}
+      />
+
+      <PriceHistoryModal
+        open={!!historyItem}
+        product={historyItem}
+        onClose={() => setHistoryItem(null)}
       />
     </>
   );

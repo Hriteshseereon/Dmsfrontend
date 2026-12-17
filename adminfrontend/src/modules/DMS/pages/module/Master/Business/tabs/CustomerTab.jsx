@@ -35,6 +35,12 @@ import {
   deleteAdminCustomer,
 } from "../../../../../../../api/customer";
 import { DatePicker } from "antd";
+import {
+  ApprovalStatusTag,
+  ApprovalActions,
+} from "../../../../../../../components/common/MasterApproval";
+import { MASTER_ENDPOINTS } from "../../../../../../../api/masterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
 import dayjs from "dayjs";
 
 import {
@@ -69,6 +75,7 @@ export default function CustomerTab() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
   const [securityType, setSecurityType] = useState(null);
@@ -581,7 +588,18 @@ export default function CustomerTab() {
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "status",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (_, record) => <ApprovalStatusTag record={record} />,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Approval</span>,
+      render: (_, record) => (
+        <ApprovalActions
+          record={record}
+          endpoint={MASTER_ENDPOINTS.customer}
+          id={record.id}
+          onChanged={fetchCustomers}
+        />
+      ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
@@ -672,6 +690,8 @@ export default function CustomerTab() {
             setSecurityType(null);
 
             form.resetFields();
+            // non-admin records start Inactive until an admin approves them
+            form.setFieldsValue({ status: isAdmin ? "Active" : "Inactive" });
             setOpen(true);
           }}
         >
@@ -886,10 +906,11 @@ export default function CustomerTab() {
                   label="Status"
                   name="status"
                   rules={[{ required: true, message: "Please select status" }]}
+                  extra={!isAdmin ? "Only admin can change status. New records stay Inactive until approved." : undefined}
                 >
                   <Select
                     className={selectClass}
-                    disabled={viewMode}
+                    disabled={viewMode || !isAdmin}
                     placeholder="Select status"
                   >
                     <Option value="Active">Active</Option>

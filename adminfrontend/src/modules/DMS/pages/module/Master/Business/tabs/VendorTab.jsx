@@ -53,6 +53,12 @@ import {
   getCountryIsoByName,
   getStateIsoByName,
 } from "../../../../../../../utils/locationHelper";
+import {
+  ApprovalStatusTag,
+  ApprovalActions,
+} from "../../../../../../../components/common/MasterApproval";
+import { MASTER_ENDPOINTS } from "../../../../../../../api/masterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
 
 import { API_BASE_URL } from "@/utils/config";
 
@@ -78,6 +84,7 @@ export default function VendorTab() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
   const [companyGroups, setCompanyGroups] = useState([]);
   // location cascade
@@ -583,12 +590,17 @@ export default function VendorTab() {
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
-      render: (_, r) => (
-        <span className="text-amber-800">
-          {r.is_active || r.addresses?.[0]?.status === "Active"
-            ? "Active"
-            : "Inactive"}
-        </span>
+      render: (_, r) => <ApprovalStatusTag record={r} />,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Approval</span>,
+      render: (_, record) => (
+        <ApprovalActions
+          record={record}
+          endpoint={MASTER_ENDPOINTS.vendor}
+          id={record.id}
+          onChanged={fetchVendors}
+        />
       ),
     },
     {
@@ -648,6 +660,8 @@ export default function VendorTab() {
             setViewMode(false);
 
             form.resetFields();
+            // non-admin records start Inactive until an admin approves them
+            form.setFieldsValue({ status: isAdmin ? "Active" : "Inactive" });
             setOpen(true);
           }}
         >
@@ -1246,10 +1260,14 @@ export default function VendorTab() {
                 </Form.Item>
               </Col>
               <Col span={4}>
-                <Form.Item label="Status" name="status">
+                <Form.Item
+                  label="Status"
+                  name="status"
+                  extra={!isAdmin ? "Only admin can change status. New records stay Inactive until approved." : undefined}
+                >
                   <Select
                     className={selectClass}
-                    disabled={viewMode}
+                    disabled={viewMode || !isAdmin}
                     placeholder="Select Status"
                   >
                     <Option value="Active">Active</Option>
