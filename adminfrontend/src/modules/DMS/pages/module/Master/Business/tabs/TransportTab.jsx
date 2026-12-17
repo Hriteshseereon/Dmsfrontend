@@ -45,6 +45,12 @@ import {
   getCountryIsoByName,
   getStateIsoByName,
 } from "../../../../../../../utils/locationHelper";
+import {
+  ApprovalStatusTag,
+  ApprovalActions,
+} from "../../../../../../../components/common/MasterApproval";
+import { MASTER_ENDPOINTS } from "../../../../../../../api/masterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
 // import { getTransporters, addTransporter, updateTransporter, getTransporterDetails } from "../../../../../../../api/transporter";
 
 import { API_BASE_URL } from "@/utils/config";
@@ -78,6 +84,7 @@ export default function TransportTab() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
   const [sendingId, setSendingId] = useState(null);
   const { Option } = Select;
@@ -404,6 +411,21 @@ export default function TransportTab() {
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
     {
+      title: <span className="text-amber-700 font-semibold">Status</span>,
+      render: (_, record) => <ApprovalStatusTag record={record} />,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Approval</span>,
+      render: (_, record) => (
+        <ApprovalActions
+          record={record}
+          endpoint={MASTER_ENDPOINTS.transporter}
+          id={record.id}
+          onChanged={fetchTransporters}
+        />
+      ),
+    },
+    {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
       render: (_, record) => (
         <div className="flex gap-3">
@@ -529,7 +551,7 @@ export default function TransportTab() {
 
             form.setFieldsValue({
               password: randomPassword,
-              status: "true",
+              status: isAdmin ? "true" : "false", // non-admin records start Inactive
               country: "India",
             });
 
@@ -721,8 +743,9 @@ export default function TransportTab() {
                   label="Status"
                   name="status"
                   rules={[{ required: true, message: "Status is required" }]}
+                  extra={!isAdmin ? "Only admin can change status. New records stay Inactive until approved." : undefined}
                 >
-                  <Select className={selectClass} disabled={viewMode}>
+                  <Select className={selectClass} disabled={viewMode || !isAdmin}>
                     <Option value="true">Active</Option>
                     <Option value="false">Inactive</Option>
                   </Select>
