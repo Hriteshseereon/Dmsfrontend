@@ -168,6 +168,9 @@ export default function StockInTransit() {
   const [loadingVehicleInvoices, setLoadingVehicleInvoices] = useState(false);
   const [selectedInvoiceRowKeys, setSelectedInvoiceRowKeys] = useState([]);
   const [batchReceiving, setBatchReceiving] = useState(false);
+  // Batch Receive asks for one receiving date first; every selected invoice is received on that date
+  const [batchDateOpen, setBatchDateOpen] = useState(false);
+  const [batchReceiveDate, setBatchReceiveDate] = useState(null);
   const [revertingInvoiceId, setRevertingInvoiceId] = useState(null);
 
   // Step 3: Stock Receiving Modal State (Per Invoice)
@@ -525,25 +528,53 @@ export default function StockInTransit() {
     }
   };
 
-  // Batch Receive all selected invoices without claims (Direct delivery)
-  const handleBatchReceiveInvoices = async () => {
-    if (!selectedInvoiceRowKeys.length || !selectedVehicle) return;
-
-    const invoicesToReceive = (selectedVehicle.invoices || []).filter(
+  // The selected invoices of the open vehicle that are not received yet
+  const getBatchInvoicesToReceive = () =>
+    (selectedVehicle?.invoices || []).filter(
       (inv) =>
         selectedInvoiceRowKeys.includes(
           inv.purchase_invoice_id || inv.invoice_no
         ) && inv.status !== "Received"
     );
 
+  // "Batch Receive Selected" button: ask for the receiving date first (today is pre-filled)
+  const openBatchReceiveDate = () => {
+    if (!selectedInvoiceRowKeys.length || !selectedVehicle) return;
+    if (!getBatchInvoicesToReceive().length) {
+      message.warning("Selected invoices are already marked as received.");
+      return;
+    }
+    setBatchReceiveDate(dayjs());
+    setBatchDateOpen(true);
+  };
+
+  // Latest invoice date among the invoices being batch received (a receiving date before it is suspicious)
+  const batchLatestInvoiceDate = (() => {
+    const dates = getBatchInvoicesToReceive()
+      .map((inv) => parseApiDate(inv.invoice_date))
+      .filter(Boolean);
+    return latest(dates);
+  })();
+
+  // Batch Receive all selected invoices without claims (Direct delivery), all on the chosen date
+  const handleBatchReceiveInvoices = async (receiveDate) => {
+    if (!selectedInvoiceRowKeys.length || !selectedVehicle) return;
+    if (!receiveDate) {
+      message.warning("Select the receiving date.");
+      return;
+    }
+
+    const invoicesToReceive = getBatchInvoicesToReceive();
+
     if (!invoicesToReceive.length) {
       message.warning("Selected invoices are already marked as received.");
+      setBatchDateOpen(false);
       return;
     }
 
     try {
       setBatchReceiving(true);
-      const todayStr = dayjs().format("YYYY-MM-DD");
+      const todayStr = dayjs(receiveDate).format("YYYY-MM-DD");
       const defaultPlace = "Direct";
 
       let successCount = 0;
@@ -552,7 +583,10 @@ export default function StockInTransit() {
           ? parseApiDate(inv.invoice_date)
           : null;
         const transitDays = invDate
-          ? Math.max(0, dayjs().diff(invDate, "day"))
+          ? Math.max(
+              0,
+              dayjs(receiveDate).startOf("day").diff(invDate.startOf("day"), "day"),
+            )
           : 0;
 
         const formattedItems = (inv.items || []).map((item) => {
@@ -604,6 +638,7 @@ export default function StockInTransit() {
           `Received ${successCount} of ${invoicesToReceive.length} invoice(s). The rest were not saved, please check and try again.`,
         );
       }
+      setBatchDateOpen(false);
       setSelectedInvoiceRowKeys([]);
       if (selectedVehicle) {
         await handleOpenVehicleModal(selectedVehicle);
@@ -1978,12 +2013,56 @@ export default function StockInTransit() {
                   icon={<CheckCircleOutlined />}
                   disabled={selectedInvoiceRowKeys.length === 0}
                   loading={batchReceiving}
-                  onClick={handleBatchReceiveInvoices}
+                  onClick={openBatchReceiveDate}
                   className="bg-emerald-600! hover:bg-emerald-700! border-none! font-bold text-white!"
                 >
                   Batch Receive Selected ({selectedInvoiceRowKeys.length})
                 </Button>
               </Space>
+              <Modal
+                title="Batch Receive - Receiving Date"
+                open={batchDateOpen}
+                width={420}
+                centered
+                destroyOnHidden
+                maskClosable={false}
+                okText="Receive Invoices"
+                okButtonProps={{
+                  disabled: !batchReceiveDate,
+                  className: "bg-emerald-600! hover:bg-emerald-700! border-none!",
+                }}
+                confirmLoading={batchReceiving}
+                cancelButtonProps={{ disabled: batchReceiving }}
+                onOk={() => handleBatchReceiveInvoices(batchReceiveDate)}
+                onCancel={() => !batchReceiving && setBatchDateOpen(false)}
+              >
+                <div className="mb-3 text-sm text-gray-700">
+                  {getBatchInvoicesToReceive().length} invoice(s) will be marked as
+                  received on the date below.
+                </div>
+                <div className="mb-1 text-xs font-bold text-amber-900">
+                  Stock Received On
+                </div>
+                <AppDatePicker
+                  autoFocus
+                  className="w-full border-amber-400!"
+                  value={batchReceiveDate}
+                  onChange={(d) => setBatchReceiveDate(d)}
+                  disabledDate={(current) =>
+                    createFinancialYearDisabledDate(selectedFY)(current)
+                  }
+                />
+                {batchReceiveDate &&
+                  batchLatestInvoiceDate &&
+                  dayjs(batchReceiveDate)
+                    .startOf("day")
+                    .isBefore(batchLatestInvoiceDate.startOf("day")) && (
+                    <div className="mt-2 text-xs text-red-600">
+                      This date is before an invoice date (
+                      {batchLatestInvoiceDate.format("DD-MM-YYYY")}). Please check it.
+                    </div>
+                  )}
+              </Modal>
             </div>
             <Table
               rowSelection={{
