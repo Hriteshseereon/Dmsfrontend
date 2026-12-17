@@ -38,6 +38,7 @@ import {
   deleteProductById,
 } from "../../../../../../../api/product";
 import { getCompanyGroupDropdown } from "../../../../../../../api/bussinesspatnr";
+import PriceHistoryModal from "../PriceManagement/PriceHistoryModal";
 // import {
 //   createItemMasterDraft,
 //   saveItemMasterDraft,
@@ -80,6 +81,7 @@ export default function ItemMasterTab({ items, setItems }) {
     sac: [],
   });
   const [editingId, setEditingId] = useState(null);
+  const [historyItem, setHistoryItem] = useState(null); // item whose price history is open
   const [formData, setFormData] = useState({
     gstPercent: 0,
     cgstPercent: 0,
@@ -563,11 +565,17 @@ export default function ItemMasterTab({ items, setItems }) {
     },
     {
       title: <span className="font-semibold text-amber-800">Action</span>,
-      width: 100,
+      width: 120,
       align: "center",
       onCell: (record) => (record.isGroupHeader ? { colSpan: 0 } : {}),
       render: (_, r) => (
         <Space>
+          <Tooltip title="Price History">
+            <ClockCircleOutlined
+              className="cursor-pointer text-green-600 hover:text-green-800"
+              onClick={() => setHistoryItem(r)}
+            />
+          </Tooltip>
           <Tooltip title="View Item">
             <EyeOutlined
               className="action-view cursor-pointer text-amber-600 hover:text-amber-800"
@@ -862,6 +870,12 @@ export default function ItemMasterTab({ items, setItems }) {
         pagination={false}
         scroll={{ x: 1000 }}
         style={{ marginTop: 16 }}
+      />
+
+      <PriceHistoryModal
+        open={!!historyItem}
+        product={historyItem}
+        onClose={() => setHistoryItem(null)}
       />
 
       <Modal

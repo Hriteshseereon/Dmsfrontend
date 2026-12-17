@@ -54,6 +54,7 @@ import {
 } from "../../../../../api/sales";
 import { getAllVehicles } from "../../../../../api/vehiclemaster";
 import { getAllTransport } from "../../../../../api/transport";
+import { getNextPurchaseLrNo } from "../../../../../api/purchase";
 import { getProducts } from "../../../../../api/product";
 import {
   createFinancialYearDisabledDate,
@@ -130,6 +131,16 @@ const getCustomerBusinessName = (c) => {
   );
 };
 
+// "One Time Transport", however it is spelled in the Transport Master ("One-Time Transport", "ONE TIME"):
+// its Vehicle No is typed by hand instead of picked from the Vehicle Master
+const isOneTimeTransport = (name) => /one[\s_-]*time/i.test(String(name || ""));
+
+// "LR/BHD/005" -> { prefix: "LR/BHD/", num: 5, pad: 3 }
+const splitLrNo = (lr) => {
+  const m = String(lr || "").trim().match(/^(.*\/)(\d+)$/);
+  return m ? { prefix: m[1], num: parseInt(m[2], 10), pad: m[2].length } : null;
+};
+
 const isIntraStateGst = (gstNo) => {
   if (!gstNo) return true;
   const cleanGst = String(gstNo).trim();
@@ -201,6 +212,10 @@ export default function SaleInvoice() {
   // "direct": vehicle picked from the Vehicle Master, customer / transport / items entered by hand.
   const [invoiceMode, setInvoiceMode] = useState("with_flow");
   const isDirect = invoiceMode === "direct";
+  // Direct form: with One Time Transport selected the Vehicle No is typed by hand
+  const watchedTransportName = Form.useWatch("transport_name", form);
+  const isOneTimeTransportSelected =
+    isDirect && isOneTimeTransport(watchedTransportName);
   const gridTemplate = isDirect ? ITEM_GRID_TEMPLATE_DIRECT : ITEM_GRID_TEMPLATE;
   // Masters used only by the Direct form
   const [vehicleMasterList, setVehicleMasterList] = useState([]);
@@ -216,6 +231,9 @@ export default function SaleInvoice() {
   // Direct form only: Transport Name (a list), LR No and LR Date (typed in)
   const transportSelectRef = useRef(null);
   const lrNoRef = useRef(null);
+  // Direct form: the LR No filled in from the plant's supplier (so it is only replaced while untouched)
+  const autoLrNoRef = useRef("");
+  const lrFetchSeqRef = useRef(0);
   const lrDateRef = useRef(null);
 
   const ewaybillNoRef = useRef(null);
@@ -400,6 +418,47 @@ export default function SaleInvoice() {
     }
   };
 
+  /* ---------------- DIRECT: LR No FROM THE PLANT'S SUPPLIER ---------------- */
+  // A supplier plant gives the LR No series: the supplier's "LS Serial" (Supplier Master), e.g. "LR/BHD/".
+  // The next free number comes from the server; sale invoices already made with the same series are counted too.
+  // An LR No the user has typed is never overwritten.
+  const applyPlantLrNo = (plant) => {
+    const seq = ++lrFetchSeqRef.current;
+    const mayReplace = () => {
+      const cur = String(form.getFieldValue("lr_no") || "").trim();
+      return !cur || cur === autoLrNoRef.current;
+    };
+    if (!mayReplace()) return;
+
+    const vendorId = plant?.vendor_id;
+    if (!vendorId) {
+      // Direct / Depo: no supplier, so a number filled in for the earlier plant goes away
+      autoLrNoRef.current = "";
+      form.setFieldsValue({ lr_no: undefined });
+      return;
+    }
+
+    getNextPurchaseLrNo(vendorId)
+      .then((nextLr) => {
+        if (seq !== lrFetchSeqRef.current || !nextLr || !mayReplace()) return;
+        let lr = nextLr;
+        const next = splitLrNo(nextLr);
+        if (next) {
+          const used = invoices
+            .map((inv) => splitLrNo(inv.lr_no))
+            .filter((s) => s && s.prefix.toUpperCase() === next.prefix.toUpperCase())
+            .map((s) => s.num);
+          const top = used.length ? Math.max(...used) : 0;
+          if (top >= next.num) {
+            lr = `${next.prefix}${String(top + 1).padStart(next.pad, "0")}`;
+          }
+        }
+        autoLrNoRef.current = lr;
+        form.setFieldsValue({ lr_no: lr });
+      })
+      .catch((err) => console.warn("Could not fetch next LR No:", err));
+  };
+
   /* ---------------- PLANT CHANGE HANDLER ---------------- */
   const handlePlantChange = async (plantVal) => {
     const p = plants.find(
@@ -407,15 +466,23 @@ export default function SaleInvoice() {
         String(item.id || item.plant_id || item.pk) === String(plantVal)
     );
 
-    const isDirect =
+    const isDirectPlant =
       String(plantVal).toLowerCase() === "direct" ||
       String(p?.name).toLowerCase() === "direct" ||
       p?.is_direct === true;
-    const plantName = isDirect ? "Direct" : p?.name || p?.plant_name || "Depo";
+    const plantName = isDirectPlant ? "Direct" : p?.name || p?.plant_name || "Depo";
     const plantId = p?.id || plantVal;
 
-    // Direct: the plant does not decide the vehicle or the customer, so nothing else is cleared
+    // Direct invoice form: the plant only decides the LR No series, so nothing else is cleared
     if (isDirect) {
+      form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
+      applyPlantLrNo(p);
+      setTimeout(() => transportSelectRef.current?.focus(), 60);
+      return;
+    }
+
+    // With Flow, Direct plant: the plant does not decide the vehicle or the customer, so nothing else is cleared
+    if (isDirectPlant) {
       form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
       setTimeout(() => vehicleSelectRef.current?.focus(), 60);
       return;
@@ -466,8 +533,8 @@ export default function SaleInvoice() {
 
     try {
       const vehRes = await getSaleInvoiceIntransitVehicles({
-        plant_name: isDirect ? "Direct" : plantName,
-        is_direct: isDirect,
+        plant_name: isDirectPlant ? "Direct" : plantName,
+        is_direct: isDirectPlant,
       });
       const vList = extractArray(vehRes);
       setIntransitVehicles(vList);
@@ -1001,6 +1068,8 @@ export default function SaleInvoice() {
   /* ---------------- OPEN CREATE MODAL ---------------- */
   const handleAddNew = async (mode = "with_flow") => {
     form.resetFields();
+    autoLrNoRef.current = "";
+    lrFetchSeqRef.current++;
     setInvoiceMode(mode);
     if (mode === "direct") loadDirectMasters();
     setEditingId(null);
@@ -1071,6 +1140,8 @@ export default function SaleInvoice() {
   /* ---------------- OPEN EDIT MODAL ---------------- */
   const handleEdit = async (record) => {
     form.resetFields();
+    autoLrNoRef.current = "";
+    lrFetchSeqRef.current++;
     setEditingId(record.id || record.sale_invoice_id);
     setFileList([]);
     setEditingDocUrl(record.einvoice_pdf || record.invoice_copy_url || null);
@@ -1803,9 +1874,9 @@ export default function SaleInvoice() {
             style={{ marginBottom: 16, border: "1px solid #FDE68A" }}
             styles={{ body: { padding: "16px 20px" } }}
           >
-            {/* ROW 1: Invoice Date, Plant Name, Vehicle No, Customer Name, Place, Broker Name */}
+            {/* ROW 1: Invoice Date, Plant Name, (Direct: Transport Name,) Vehicle No, Customer Name, Place, Broker Name */}
             <Row gutter={[14, 14]}>
-              <Col span={4}>
+              <Col span={isDirect ? 3 : 4}>
                 <Form.Item
                   label={
                     <span className="text-amber-800 font-bold text-xs">
@@ -1835,7 +1906,7 @@ export default function SaleInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
+              <Col span={isDirect ? 3 : 4}>
                 <Form.Item
                   label={
                     <span className="text-amber-800 font-bold text-xs">
@@ -1856,7 +1927,7 @@ export default function SaleInvoice() {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        vehicleSelectRef.current?.focus();
+                        (isDirect ? transportSelectRef : vehicleSelectRef).current?.focus();
                       }
                     }}
                   >
@@ -1881,7 +1952,58 @@ export default function SaleInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
+              {/* Direct: Transport Name comes right after the Plant, because One Time Transport changes the Vehicle No box */}
+              {isDirect && (
+                <Col span={4}>
+                  <Form.Item
+                    label={
+                      <span className="text-amber-800 font-bold text-xs">
+                        Transport Name
+                      </span>
+                    }
+                    name="transport_name"
+                  >
+                    <Select
+                      ref={transportSelectRef}
+                      placeholder="Select Transport"
+                      showSearch
+                      allowClear
+                      optionFilterProp="children"
+                      className="font-semibold"
+                      style={{ height: "38px" }}
+                      onChange={(val) => {
+                        // Moving to / from One Time Transport swaps the Vehicle No between a list and a
+                        // typed box, so the vehicle of the other kind of transport is dropped
+                        if (isOneTimeTransport(val) !== isOneTimeTransportSelected) {
+                          form.setFieldsValue({ vehicle_no: undefined });
+                        }
+                      }}
+                      onSelect={() =>
+                        setTimeout(() => vehicleSelectRef.current?.focus(), 50)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          vehicleSelectRef.current?.focus();
+                        }
+                      }}
+                    >
+                      {transportList.map((t, idx) => {
+                        const tName =
+                          t.registered_name || t.name || t.transport_name || "";
+                        if (!tName) return null;
+                        return (
+                          <Option key={t.id || `${tName}-${idx}`} value={tName}>
+                            {tName}
+                          </Option>
+                        );
+                      })}
+                    </Select>
+                  </Form.Item>
+                </Col>
+              )}
+
+              <Col span={isDirect ? 3 : 4}>
                 <Form.Item
                   label={
                     <span className="text-amber-800 font-bold text-xs">
@@ -1890,7 +2012,31 @@ export default function SaleInvoice() {
                   }
                   name="vehicle_no"
                   rules={[{ required: true, message: "Select Vehicle" }]}
+                  normalize={
+                    isOneTimeTransportSelected
+                      ? (v) => String(v ?? "").toUpperCase()
+                      : undefined
+                  }
                 >
+                  {isOneTimeTransportSelected ? (
+                    // One Time Transport has no vehicles of its own: the number is typed in
+                    <Input
+                      ref={vehicleSelectRef}
+                      placeholder="Type Vehicle No"
+                      allowClear
+                      maxLength={20}
+                      className="font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          if (String(e.target.value || "").trim()) {
+                            customerSelectRef.current?.focus();
+                          }
+                        }
+                      }}
+                    />
+                  ) : (
                   <Select
                     ref={vehicleSelectRef}
                     placeholder={
@@ -1939,10 +2085,11 @@ export default function SaleInvoice() {
                           );
                         })}
                   </Select>
+                  )}
                 </Form.Item>
               </Col>
 
-              <Col span={5}>
+              <Col span={isDirect ? 4 : 5}>
                 <Form.Item
                   label={
                     <div className="flex items-center justify-between w-full">
@@ -1974,23 +2121,17 @@ export default function SaleInvoice() {
                     optionFilterProp="children"
                     onChange={(cId) => handleCustomerChange(cId)}
                     onSelect={() => {
-                      // Direct: the transport is typed in by hand, so go there next
+                      // Direct: the transport is already chosen, so on to the LR No
                       setTimeout(
                         () =>
-                          (isDirect
-                            ? transportSelectRef
-                            : ewaybillNoRef
-                          ).current?.focus(),
+                          (isDirect ? lrNoRef : ewaybillNoRef).current?.focus(),
                         50,
                       );
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        (isDirect
-                          ? transportSelectRef
-                          : ewaybillNoRef
-                        ).current?.focus();
+                        (isDirect ? lrNoRef : ewaybillNoRef).current?.focus();
                       }
                     }}
                     className="font-semibold"
@@ -2113,46 +2254,17 @@ export default function SaleInvoice() {
 
             {/* ROW 2: Transport Name, LR No, LR Date, E-waybill No, E-waybill Date, E-Invoice No, E-Invoice Date, Payment Due Date */}
             <Row gutter={[12, 12]} style={{ marginTop: 6 }}>
-              <Col span={4}>
-                <Form.Item
-                  label={
-                    <span className="text-amber-700 font-semibold text-xs">
-                      Transport Name
-                    </span>
-                  }
-                  name="transport_name"
-                >
-                  {isDirect ? (
-                    <Select
-                      ref={transportSelectRef}
-                      placeholder="Select Transport"
-                      showSearch
-                      allowClear
-                      optionFilterProp="children"
-                      className="font-semibold"
-                      style={{ height: "38px" }}
-                      onSelect={() =>
-                        setTimeout(() => lrNoRef.current?.focus(), 50)
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          lrNoRef.current?.focus();
-                        }
-                      }}
-                    >
-                      {transportList.map((t, idx) => {
-                        const tName =
-                          t.registered_name || t.name || t.transport_name || "";
-                        if (!tName) return null;
-                        return (
-                          <Option key={t.id || `${tName}-${idx}`} value={tName}>
-                            {tName}
-                          </Option>
-                        );
-                      })}
-                    </Select>
-                  ) : (
+              {/* With Flow: the transport follows the in-transit vehicle (Direct has it in row 1) */}
+              {!isDirect && (
+                <Col span={4}>
+                  <Form.Item
+                    label={
+                      <span className="text-amber-700 font-semibold text-xs">
+                        Transport Name
+                      </span>
+                    }
+                    name="transport_name"
+                  >
                     <Input
                       disabled
                       placeholder="Auto (Transport)"
@@ -2165,11 +2277,11 @@ export default function SaleInvoice() {
                         fontSize: "13px",
                       }}
                     />
-                  )}
-                </Form.Item>
-              </Col>
+                  </Form.Item>
+                </Col>
+              )}
 
-              <Col span={3}>
+              <Col span={isDirect ? 4 : 3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">
@@ -2250,7 +2362,7 @@ export default function SaleInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={3}>
+              <Col span={isDirect ? 4 : 3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">
@@ -2303,7 +2415,7 @@ export default function SaleInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={3}>
+              <Col span={isDirect ? 4 : 3}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">
@@ -2356,7 +2468,7 @@ export default function SaleInvoice() {
                 </Form.Item>
               </Col>
 
-              <Col span={2}>
+              <Col span={isDirect ? 3 : 2}>
                 <Form.Item
                   label={
                     <span className="text-amber-700 font-semibold text-xs">

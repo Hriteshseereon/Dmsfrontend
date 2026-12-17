@@ -181,6 +181,25 @@ export const getProductPrice = async (id) => {
 
 
 
+// price audit log of ONE item  (newest first)
+export const getProductPriceAuditLog = async (productId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get(`/product/products/${productId}/price-audit-log/`, {
+    params: { organisation: currentOrgId },
+  });
+  return Array.isArray(res.data) ? res.data : res.data?.results || [];
+};
+
+// price audit log list - optional filters: { product, source }
+//   source = PRODUCT_PRICE | PRICE_UPDATE_MASTER
+export const getPriceAuditLogs = async (filters = {}) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/product/price-audit-logs/", {
+    params: { organisation: currentOrgId, ...filters },
+  });
+  return Array.isArray(res.data) ? res.data : res.data?.results || [];
+};
+
 // unit master api
 export const getUnits = async () => {
   const { currentOrgId } = useSessionStore.getState();
