@@ -53,8 +53,12 @@ import {
   fetchSaleInvoicePDF,
 } from "../../../../../api/sales";
 import { getAllVehicles } from "../../../../../api/vehiclemaster";
+import {
+  getDispatchFromOptions,
+  getDispatchToOptions,
+  lookupDispatchRoute,
+} from "../../../../../api/dispatchdistance";
 import { getAllTransport } from "../../../../../api/transport";
-import { getNextPurchaseLrNo } from "../../../../../api/purchase";
 import { getProducts } from "../../../../../api/product";
 import {
   createFinancialYearDisabledDate,
@@ -134,12 +138,6 @@ const getCustomerBusinessName = (c) => {
 // "One Time Transport", however it is spelled in the Transport Master ("One-Time Transport", "ONE TIME"):
 // its Vehicle No is typed by hand instead of picked from the Vehicle Master
 const isOneTimeTransport = (name) => /one[\s_-]*time/i.test(String(name || ""));
-
-// "LR/BHD/005" -> { prefix: "LR/BHD/", num: 5, pad: 3 }
-const splitLrNo = (lr) => {
-  const m = String(lr || "").trim().match(/^(.*\/)(\d+)$/);
-  return m ? { prefix: m[1], num: parseInt(m[2], 10), pad: m[2].length } : null;
-};
 
 const isIntraStateGst = (gstNo) => {
   if (!gstNo) return true;
@@ -233,7 +231,146 @@ export default function SaleInvoice() {
   const lrNoRef = useRef(null);
   // Direct form: the LR No filled in from the plant's supplier (so it is only replaced while untouched)
   const autoLrNoRef = useRef("");
-  const lrFetchSeqRef = useRef(0);
+
+  // Direct form keyboard flow: the next field takes the cursor and, if it is a list, opens it
+  const [plantOpen, setPlantOpen] = useState(false);
+  const [transportOpen, setTransportOpen] = useState(false);
+  const [vehicleOpen, setVehicleOpen] = useState(false);
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const [brokerOpen, setBrokerOpen] = useState(false);
+  // Direct form: the Item list of row 1 opens right after the Due Date
+  const [itemOpenIdx, setItemOpenIdx] = useState(null);
+  // Direct form: Despatch From / Ship To are lists from the Distance Master
+  const [dispatchFromOptions, setDispatchFromOptions] = useState([]);
+  const [dispatchToOptions, setDispatchToOptions] = useState([]);
+  const [dispatchFromOpen, setDispatchFromOpen] = useState(false);
+  const [shipToOpen, setShipToOpen] = useState(false);
+  // Direct form: approved sale contract rates of the chosen customer, offered in each item row's Rate
+  const [customerRates, setCustomerRates] = useState([]);
+  const [openRateIdx, setOpenRateIdx] = useState(null);
+  const customerRatesSeqRef = useRef(0);
+  const loadCustomerRates = async (customerId) => {
+    const seq = ++customerRatesSeqRef.current;
+    setCustomerRates([]);
+    if (!customerId) return;
+    try {
+      const res = await getSaleInvoiceCustomerContractItems(customerId, null, true);
+      if (seq === customerRatesSeqRef.current) setCustomerRates(extractArray(res));
+    } catch {
+      if (seq === customerRatesSeqRef.current) setCustomerRates([]);
+    }
+  };
+  // The contract rates that match the item of one row (newest contract first)
+  const ratesForRow = (rowIdx) => {
+    const row = (form.getFieldValue("items") || [])[rowIdx] || {};
+    return customerRates.filter((ci) =>
+      row.product_id
+        ? String(ci.product_id) === String(row.product_id)
+        : row.item_name && (ci.item_name || ci.product_name) === row.item_name,
+    );
+  };
+  const goTo = (ref, setOpen) =>
+    setTimeout(() => {
+      ref.current?.focus();
+      setOpen?.(true);
+    }, 60);
+  const goPlant = () => goTo(plantSelectRef, setPlantOpen);
+  const goTransport = () => goTo(transportSelectRef, setTransportOpen);
+  // One Time Transport: the Vehicle No is a typed box (no list to open)
+  const goVehicle = (oneTime) =>
+    goTo(vehicleSelectRef, oneTime ? undefined : setVehicleOpen);
+  const goCustomer = () => goTo(customerSelectRef, setCustomerOpen);
+  const goBroker = () => goTo(brokerSelectRef, setBrokerOpen);
+  const goLrNo = () => goTo(lrNoRef);
+  const goItem = () =>
+    setTimeout(() => {
+      itemSelectRefs.current[0]?.focus();
+      setItemOpenIdx(0);
+    }, 60);
+  const goDispatchFrom = () => goTo(dispatchFromRef, setDispatchFromOpen);
+  const goShipTo = () => goTo(shipToRef, setShipToOpen);
+  const goDistance = () => goTo(distanceKmRef);
+  const closeAllLists = () => {
+    setItemOpenIdx(null);
+    setDispatchFromOpen(false);
+    setShipToOpen(false);
+    setOpenRateIdx(null);
+    setCustomerRates([]);
+    setPlantOpen(false);
+    setTransportOpen(false);
+    setVehicleOpen(false);
+    setCustomerOpen(false);
+    setBrokerOpen(false);
+  };
+
+  // Payment Due Date = Invoice Date + the customer's Days Limit (Customer Master).
+  // A customer without a Days Limit leaves the date as it is.
+  const applyCustomerDueDate = (customerId, invoiceDate, customerObj) => {
+    const id = customerId ?? form.getFieldValue("customer_id");
+    const c =
+      customerObj ||
+      [...availableCustomers, ...customers].find(
+        (x) => String(x.id || x.customer_id || x.pk) === String(id),
+      );
+    const days = c?.days_limit;
+    if (days === null || days === undefined || days === "" || !Number.isFinite(Number(days))) return;
+    const d = parseApiDate(invoiceDate ?? form.getFieldValue("invoice_date"));
+    if (d && d.isValid()) {
+      form.setFieldsValue({ payment_due_date: d.add(Number(days), "day") });
+    }
+  };
+
+  // Direct form: Despatch From / Ship To come from the Distance Master, and the distance of the pair too
+  const loadDispatchOptions = async (dispatchFrom) => {
+    try {
+      const [fromList, toList] = await Promise.all([
+        getDispatchFromOptions(),
+        dispatchFrom ? getDispatchToOptions(dispatchFrom) : Promise.resolve([]),
+      ]);
+      setDispatchFromOptions(fromList);
+      setDispatchToOptions(toList);
+    } catch (err) {
+      console.warn("Could not load dispatch options:", err);
+    }
+  };
+
+  const handleDispatchFromChange = async (dispatchFrom) => {
+    // A different start place means the old destination / distance no longer apply
+    form.setFieldsValue({ ship_to: undefined, distance_km: undefined });
+    setDispatchToOptions([]);
+    if (!dispatchFrom) return;
+    try {
+      const list = await getDispatchToOptions(dispatchFrom);
+      if (form.getFieldValue("dispatch_from") === dispatchFrom) setDispatchToOptions(list);
+    } catch (err) {
+      console.warn("Could not load dispatch-to options:", err);
+    }
+  };
+
+  const handleShipToChange = async (shipTo) => {
+    form.setFieldsValue({ distance_km: undefined });
+    const dispatchFrom = form.getFieldValue("dispatch_from");
+    if (!dispatchFrom || !shipTo) return;
+    try {
+      const route = await lookupDispatchRoute(dispatchFrom, shipTo);
+      // The places may have been changed while the lookup was running
+      if (
+        form.getFieldValue("dispatch_from") !== dispatchFrom ||
+        form.getFieldValue("ship_to") !== shipTo
+      ) {
+        return;
+      }
+      if (!route || route.distance_km === null) {
+        message.warning(
+          `No distance found for ${dispatchFrom} to ${shipTo}. Add it in Master Data > Group Master > Distance Master.`,
+        );
+        return;
+      }
+      form.setFieldsValue({ distance_km: route.distance_km });
+    } catch (err) {
+      console.warn("Could not look up distance:", err);
+    }
+  };
   const lrDateRef = useRef(null);
 
   const ewaybillNoRef = useRef(null);
@@ -418,45 +555,16 @@ export default function SaleInvoice() {
     }
   };
 
-  /* ---------------- DIRECT: LR No FROM THE PLANT'S SUPPLIER ---------------- */
-  // A supplier plant gives the LR No series: the supplier's "LS Serial" (Supplier Master), e.g. "LR/BHD/".
-  // The next free number comes from the server; sale invoices already made with the same series are counted too.
-  // An LR No the user has typed is never overwritten.
+  /* ---------------- DIRECT: LR No SERIES FROM THE PLANT'S SUPPLIER ---------------- */
+  // A supplier plant gives only the LR No series: the supplier's "LS Serial" (Supplier Master), e.g. "LR/BHD/".
+  // The number after the series is typed by the user. An LR No the user has typed is never overwritten.
   const applyPlantLrNo = (plant) => {
-    const seq = ++lrFetchSeqRef.current;
-    const mayReplace = () => {
-      const cur = String(form.getFieldValue("lr_no") || "").trim();
-      return !cur || cur === autoLrNoRef.current;
-    };
-    if (!mayReplace()) return;
-
-    const vendorId = plant?.vendor_id;
-    if (!vendorId) {
-      // Direct / Depo: no supplier, so a number filled in for the earlier plant goes away
-      autoLrNoRef.current = "";
-      form.setFieldsValue({ lr_no: undefined });
-      return;
-    }
-
-    getNextPurchaseLrNo(vendorId)
-      .then((nextLr) => {
-        if (seq !== lrFetchSeqRef.current || !nextLr || !mayReplace()) return;
-        let lr = nextLr;
-        const next = splitLrNo(nextLr);
-        if (next) {
-          const used = invoices
-            .map((inv) => splitLrNo(inv.lr_no))
-            .filter((s) => s && s.prefix.toUpperCase() === next.prefix.toUpperCase())
-            .map((s) => s.num);
-          const top = used.length ? Math.max(...used) : 0;
-          if (top >= next.num) {
-            lr = `${next.prefix}${String(top + 1).padStart(next.pad, "0")}`;
-          }
-        }
-        autoLrNoRef.current = lr;
-        form.setFieldsValue({ lr_no: lr });
-      })
-      .catch((err) => console.warn("Could not fetch next LR No:", err));
+    const cur = String(form.getFieldValue("lr_no") || "").trim();
+    if (cur && cur !== autoLrNoRef.current) return;
+    const prefix = String(plant?.lr_prefix || "").trim();
+    autoLrNoRef.current = prefix;
+    // Direct / Depo / supplier without an LS Serial: nothing to show (an earlier plant's series goes away)
+    form.setFieldsValue({ lr_no: prefix || undefined });
   };
 
   /* ---------------- PLANT CHANGE HANDLER ---------------- */
@@ -477,7 +585,7 @@ export default function SaleInvoice() {
     if (isDirect) {
       form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
       applyPlantLrNo(p);
-      setTimeout(() => transportSelectRef.current?.focus(), 60);
+      goTransport();
       return;
     }
 
@@ -633,7 +741,7 @@ export default function SaleInvoice() {
   /* ---------------- DIRECT: VEHICLE (Vehicle Master) ---------------- */
   const handleDirectVehicleChange = (vehicleNo) => {
     form.setFieldsValue({ vehicle_no: vehicleNo || undefined });
-    if (vehicleNo) setTimeout(() => customerSelectRef.current?.focus(), 60);
+    if (vehicleNo) goCustomer();
   };
 
   /* ---------------- DIRECT: ITEM (Item Master) ---------------- */
@@ -664,8 +772,20 @@ export default function SaleInvoice() {
       net_weight_kg: Number(weights.net.toFixed(3)),
       gross_weight_kg: Number(weights.gross.toFixed(3)),
     };
+    // The customer's sale contracts of this item are offered in the Rate list; the picked contract gives the Rate
     form.setFieldsValue({ items: updated });
     handleItemFieldChange(rowIndex);
+  };
+
+  // A contract rate picked from a row's Rate list
+  const pickContractRate = (rowIdx, ci) => {
+    const items = [...(form.getFieldValue("items") || [])];
+    if (!items[rowIdx] || !ci) return;
+    items[rowIdx] = { ...items[rowIdx], rate: Number(ci.rate || 0) };
+    form.setFieldsValue({ items });
+    handleItemFieldChange(rowIdx);
+    setOpenRateIdx(null);
+    focusItemField(rowIdx, "discount_percent");
   };
 
   /* ---------------- CUSTOMER CHANGE HANDLER ---------------- */
@@ -702,12 +822,15 @@ export default function SaleInvoice() {
       customer_name: custName,
       customer_gst: custGst,
       place: place,
-      ship_to: place,
+      // Direct: Ship To is picked from the Distance Master, so the customer's place does not fill it
+      ...(isDirect ? {} : { ship_to: place }),
     });
+    applyCustomerDueDate(customerId, undefined, cust);
 
     // Direct: there are no contract items to load. Every broker stays selectable, and since the
     // customer's state decides SGST+CGST or IGST, the rows already entered are worked out again.
     if (isDirect) {
+      loadCustomerRates(customerId);
       setAvailableBrokers([]);
       if (cust?.broker_id || cust?.broker_name) {
         form.setFieldsValue({
@@ -1069,7 +1192,7 @@ export default function SaleInvoice() {
   const handleAddNew = async (mode = "with_flow") => {
     form.resetFields();
     autoLrNoRef.current = "";
-    lrFetchSeqRef.current++;
+    closeAllLists();
     setInvoiceMode(mode);
     if (mode === "direct") loadDirectMasters();
     setEditingId(null);
@@ -1115,6 +1238,8 @@ export default function SaleInvoice() {
       grand_total: 0,
     });
 
+    if (mode === "direct") loadDispatchOptions("Haldia");
+
     // With Flow: load the in-transit vehicles of the Direct plant by default.
     // (A Direct invoice picks its vehicle from the Vehicle Master instead.)
     if (mode !== "direct") {
@@ -1133,7 +1258,8 @@ export default function SaleInvoice() {
 
     setModalOpen(true);
     setTimeout(() => {
-      plantSelectRef.current?.focus();
+      // Direct starts on the Invoice Date, then the cursor walks Plant -> Transport -> Vehicle -> Customer -> Broker
+      (mode === "direct" ? invoiceDateRef : plantSelectRef).current?.focus();
     }, 150);
   };
 
@@ -1141,7 +1267,6 @@ export default function SaleInvoice() {
   const handleEdit = async (record) => {
     form.resetFields();
     autoLrNoRef.current = "";
-    lrFetchSeqRef.current++;
     setEditingId(record.id || record.sale_invoice_id);
     setFileList([]);
     setEditingDocUrl(record.einvoice_pdf || record.invoice_copy_url || null);
@@ -1158,6 +1283,8 @@ export default function SaleInvoice() {
     setInvoiceMode(editDirect ? "direct" : "with_flow");
     if (editDirect) {
       loadDirectMasters();
+      loadDispatchOptions(record.dispatch_from);
+      loadCustomerRates(record.customer_id);
       setAvailableCustomers([]);
       setAvailableBrokers([]);
       setContractItems([]);
@@ -1293,7 +1420,8 @@ export default function SaleInvoice() {
           values.broker_name,
         vehicle_no: values.vehicle_no,
         transport_name: values.transport_name,
-        lr_no: values.lr_no,
+        // only the plant's series left (no number typed) is not an LR No
+        lr_no: String(values.lr_no || "").trim() === autoLrNoRef.current ? undefined : values.lr_no,
         lr_date: values.lr_date ? values.lr_date.format("YYYY-MM-DD") : null,
         ewaybill_no: values.ewaybill_no,
         ewaybill_date: values.ewaybill_date
@@ -1893,13 +2021,16 @@ export default function SaleInvoice() {
                     disabledDate={(current) =>
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
+                    onChange={(d) => applyCustomerDueDate(undefined, d)}
                     onTabComplete={() => {
-                      setTimeout(() => plantSelectRef.current?.focus(), 50);
+                      if (isDirect) goPlant();
+                      else setTimeout(() => plantSelectRef.current?.focus(), 50);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        plantSelectRef.current?.focus();
+                        if (isDirect) goPlant();
+                        else plantSelectRef.current?.focus();
                       }
                     }}
                   />
@@ -1923,11 +2054,14 @@ export default function SaleInvoice() {
                     optionFilterProp="children"
                     className="font-semibold"
                     style={{ height: "38px" }}
+                    open={isDirect ? plantOpen : undefined}
+                    onDropdownVisibleChange={(o) => isDirect && setPlantOpen(o)}
                     onChange={handlePlantChange}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        (isDirect ? transportSelectRef : vehicleSelectRef).current?.focus();
+                        if (isDirect) goTransport();
+                        else vehicleSelectRef.current?.focus();
                       }
                     }}
                   >
@@ -1971,6 +2105,8 @@ export default function SaleInvoice() {
                       optionFilterProp="children"
                       className="font-semibold"
                       style={{ height: "38px" }}
+                      open={transportOpen}
+                      onDropdownVisibleChange={setTransportOpen}
                       onChange={(val) => {
                         // Moving to / from One Time Transport swaps the Vehicle No between a list and a
                         // typed box, so the vehicle of the other kind of transport is dropped
@@ -1978,13 +2114,13 @@ export default function SaleInvoice() {
                           form.setFieldsValue({ vehicle_no: undefined });
                         }
                       }}
-                      onSelect={() =>
-                        setTimeout(() => vehicleSelectRef.current?.focus(), 50)
-                      }
+                      onSelect={(val) => goVehicle(isOneTimeTransport(val))}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
-                          vehicleSelectRef.current?.focus();
+                          goVehicle(
+                            isOneTimeTransport(form.getFieldValue("transport_name")),
+                          );
                         }
                       }}
                     >
@@ -2028,11 +2164,11 @@ export default function SaleInvoice() {
                       className="font-semibold"
                       style={{ height: "38px", fontSize: "13px" }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        const typed = String(e.target.value || "").trim();
+                        // Enter or Tab (once a number is typed) moves on to the Customer, its list open
+                        if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey && typed)) {
                           e.preventDefault();
-                          if (String(e.target.value || "").trim()) {
-                            customerSelectRef.current?.focus();
-                          }
+                          if (typed) goCustomer();
                         }
                       }}
                     />
@@ -2049,13 +2185,16 @@ export default function SaleInvoice() {
                     showSearch
                     allowClear
                     optionFilterProp="children"
+                    open={isDirect ? vehicleOpen : undefined}
+                    onDropdownVisibleChange={(o) => isDirect && setVehicleOpen(o)}
                     onChange={
                       isDirect ? handleDirectVehicleChange : handleVehicleChange
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        customerSelectRef.current?.focus();
+                        if (isDirect) goCustomer();
+                        else customerSelectRef.current?.focus();
                       }
                     }}
                     className="font-semibold"
@@ -2119,19 +2258,19 @@ export default function SaleInvoice() {
                     }
                     showSearch
                     optionFilterProp="children"
+                    open={isDirect ? customerOpen : undefined}
+                    onDropdownVisibleChange={(o) => isDirect && setCustomerOpen(o)}
                     onChange={(cId) => handleCustomerChange(cId)}
                     onSelect={() => {
-                      // Direct: the transport is already chosen, so on to the LR No
-                      setTimeout(
-                        () =>
-                          (isDirect ? lrNoRef : ewaybillNoRef).current?.focus(),
-                        50,
-                      );
+                      // Direct: on to the Broker with its list open
+                      if (isDirect) goBroker();
+                      else setTimeout(() => ewaybillNoRef.current?.focus(), 50);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        (isDirect ? lrNoRef : ewaybillNoRef).current?.focus();
+                        if (isDirect) goBroker();
+                        else ewaybillNoRef.current?.focus();
                       }
                     }}
                     className="font-semibold"
@@ -2201,6 +2340,17 @@ export default function SaleInvoice() {
                     optionFilterProp="children"
                     className="font-semibold"
                     style={{ height: "38px" }}
+                    open={isDirect ? brokerOpen : undefined}
+                    onDropdownVisibleChange={(o) => isDirect && setBrokerOpen(o)}
+                    onSelect={() => {
+                      if (isDirect) goLrNo();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && isDirect) {
+                        e.preventDefault();
+                        goLrNo();
+                      }
+                    }}
                     onChange={(val) => {
                       if (val === "direct") {
                         form.setFieldsValue({ broker_name: "Direct" });
@@ -2296,6 +2446,12 @@ export default function SaleInvoice() {
                       placeholder="Enter LR No"
                       className="font-semibold"
                       style={{ height: "38px", fontSize: "13px" }}
+                      onFocus={(e) => {
+                        // Tab selects the whole text; keep the plant's series and type after it
+                        const el = e.target;
+                        const end = el.value.length;
+                        setTimeout(() => el.setSelectionRange?.(end, end), 0);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
@@ -2485,15 +2641,15 @@ export default function SaleInvoice() {
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
                     onTabComplete={() => {
-                      setTimeout(
-                        () => focusItemField(0, isDirect ? "item_name" : "qty"),
-                        50,
-                      );
+                      // Direct: the Item list is already open for row 1
+                      if (isDirect) return goItem();
+                      setTimeout(() => focusItemField(0, "qty"), 50);
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        focusItemField(0, isDirect ? "item_name" : "qty");
+                        if (isDirect) goItem();
+                        else focusItemField(0, "qty");
                       }
                     }}
                   />
@@ -2588,6 +2744,10 @@ export default function SaleInvoice() {
                               optionFilterProp="children"
                               className="w-full font-bold"
                               style={{ height: "36px" }}
+                              open={isDirect ? itemOpenIdx === field.name : undefined}
+                              onOpenChange={(o) => {
+                                if (isDirect) setItemOpenIdx(o ? field.name : null);
+                              }}
                               onChange={(val) => {
                                 if (isDirect) {
                                   handleDirectItemSelect(field.name, val);
@@ -2767,6 +2927,10 @@ export default function SaleInvoice() {
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
+                                  // The customer has sale contracts for this item: the Rate list opens to pick from
+                                  if (isDirect && ratesForRow(field.name).length > 0) {
+                                    setOpenRateIdx(field.name);
+                                  }
                                   focusItemField(field.name, "rate");
                                 }
                               }}
@@ -2794,36 +2958,147 @@ export default function SaleInvoice() {
                           </Form.Item>
                         </div>
 
-                        {/* 7. Rate */}
+                        {/* 7. Rate (Direct: the chosen customer's sale contract rates for this item can be picked) */}
                         <div>
                           <Form.Item
-                            name={[field.name, "rate"]}
-                            style={{ marginBottom: 0 }}
-                            rules={[{ required: true, message: "Rate" }]}
+                            noStyle
+                            shouldUpdate={(prev, cur) =>
+                              prev.items?.[field.name]?.product_id !==
+                                cur.items?.[field.name]?.product_id ||
+                              prev.items?.[field.name]?.item_name !==
+                                cur.items?.[field.name]?.item_name
+                            }
                           >
-                            <InputNumber
-                              ref={(el) =>
-                                (itemRateRefs.current[field.name] = el)
-                              }
-                              min={0}
-                              precision={2}
-                              className="w-full text-center font-bold"
-                              placeholder="Rate"
-                              style={{ height: "36px", fontSize: "13px" }}
-                              onFocus={(e) =>
-                                setTimeout(() => e.target.select(), 0)
-                              }
-                              onChange={() => handleItemFieldChange(field.name)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  focusItemField(
-                                    field.name,
-                                    "discount_percent"
-                                  );
-                                }
-                              }}
-                            />
+                            {() => {
+                              const contractRates = isDirect
+                                ? ratesForRow(field.name)
+                                : [];
+                              return (
+                                <Form.Item
+                                  name={[field.name, "rate"]}
+                                  style={{ marginBottom: 0 }}
+                                  rules={[{ required: true, message: "Rate" }]}
+                                >
+                                  {contractRates.length ? (
+                                    <Select
+                                      ref={(el) =>
+                                        (itemRateRefs.current[field.name] = el)
+                                      }
+                                      open={openRateIdx === field.name}
+                                      onOpenChange={(o) =>
+                                        setOpenRateIdx(o ? field.name : null)
+                                      }
+                                      placeholder="Select Rate"
+                                      className="w-full font-bold"
+                                      style={{ height: "36px", fontSize: "13px" }}
+                                      optionLabelProp="label"
+                                      // a saved rate that is not in the list still shows, with 2 decimals
+                                      labelRender={({ label, value }) =>
+                                        label ??
+                                        (value === undefined || value === null || value === ""
+                                          ? null
+                                          : `₹${Number(value).toFixed(2)}`)
+                                      }
+                                      popupMatchSelectWidth={false}
+                                      dropdownStyle={{ minWidth: 650, borderRadius: 8, padding: 4 }}
+                                      onChange={(val, option) =>
+                                        pickContractRate(field.name, option?.data)
+                                      }
+                                      popupRender={(menu) => (
+                                        <div data-testid="contract-rates">
+                                          <div
+                                            style={{
+                                              display: "grid",
+                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr",
+                                              gap: 8,
+                                              padding: "8px 12px",
+                                              background: "#FEF3C7",
+                                              fontWeight: "bold",
+                                              fontSize: 12,
+                                              borderBottom: "1px solid #FDE68A",
+                                              color: "#78350F",
+                                            }}
+                                          >
+                                            <span>Souda No</span>
+                                            <span>Date</span>
+                                            <span>Souda Qty</span>
+                                            <span>Used</span>
+                                            <span>Balance</span>
+                                            <span>Unit</span>
+                                            <span>Rate</span>
+                                          </div>
+                                          {menu}
+                                        </div>
+                                      )}
+                                    >
+                                      {contractRates.map((ci) => (
+                                        <Option
+                                          key={ci.sale_contract_item_id}
+                                          value={Number(ci.rate || 0)}
+                                          label={`₹${Number(ci.rate || 0).toFixed(2)}${
+                                            ci.souda_no ? ` (${ci.souda_no})` : ""
+                                          }`}
+                                          data={ci}
+                                          className="contract-rate-row"
+                                        >
+                                          <div
+                                            style={{
+                                              display: "grid",
+                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr",
+                                              gap: 8,
+                                              fontSize: 12,
+                                            }}
+                                          >
+                                            <span className="font-semibold text-amber-900">
+                                              {ci.souda_no || "-"}
+                                              {ci.status && ci.status !== "Approved" ? (
+                                                <span className="text-gray-400 font-normal">
+                                                  {" "}({ci.status})
+                                                </span>
+                                              ) : null}
+                                            </span>
+                                            <span>{ci.souda_date || "-"}</span>
+                                            <span>{ci.souda_qty ?? ci.qty}</span>
+                                            <span>{ci.used_qty ?? "-"}</span>
+                                            <span className="font-semibold text-orange-700">
+                                              {ci.balance_qty ?? ci.qty}
+                                            </span>
+                                            <span>{ci.unit || "-"}</span>
+                                            <span className="font-bold text-green-700">
+                                              ₹{Number(ci.rate || 0).toFixed(2)}
+                                            </span>
+                                          </div>
+                                        </Option>
+                                      ))}
+                                    </Select>
+                                  ) : (
+                                    <InputNumber
+                                      ref={(el) =>
+                                        (itemRateRefs.current[field.name] = el)
+                                      }
+                                      min={0}
+                                      precision={2}
+                                      className="w-full text-center font-bold"
+                                      placeholder="Rate"
+                                      style={{ height: "36px", fontSize: "13px" }}
+                                      onFocus={(e) =>
+                                        setTimeout(() => e.target.select(), 0)
+                                      }
+                                      onChange={() => handleItemFieldChange(field.name)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          focusItemField(
+                                            field.name,
+                                            "discount_percent"
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  )}
+                                </Form.Item>
+                              );
+                            }}
                           </Form.Item>
                         </div>
 
@@ -2876,6 +3151,8 @@ export default function SaleInvoice() {
                                     form.getFieldValue("items") || [];
                                   if (field.name < allItems.length - 1) {
                                     focusItemField(field.name + 1, "qty");
+                                  } else if (isDirect) {
+                                    goDispatchFrom();
                                   } else {
                                     dispatchFromRef.current?.focus();
                                   }
@@ -3346,18 +3623,36 @@ export default function SaleInvoice() {
                   }
                   name="dispatch_from"
                 >
-                  <Input
-                    ref={dispatchFromRef}
-                    placeholder="Origin location"
-                    className="font-semibold"
-                    style={{ height: "38px", fontSize: "13px" }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        shipToRef.current?.focus();
-                      }
-                    }}
-                  />
+                  {isDirect ? (
+                    <Select
+                      ref={dispatchFromRef}
+                      showSearch
+                      allowClear
+                      placeholder="Select Despatch From"
+                      className="font-semibold"
+                      style={{ height: "38px" }}
+                      options={dispatchFromOptions.map((v) => ({ value: v, label: v }))}
+                      open={dispatchFromOpen}
+                      onOpenChange={setDispatchFromOpen}
+                      onChange={(v) => {
+                        handleDispatchFromChange(v);
+                        if (v) goShipTo();
+                      }}
+                    />
+                  ) : (
+                    <Input
+                      ref={dispatchFromRef}
+                      placeholder="Origin location"
+                      className="font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          shipToRef.current?.focus();
+                        }
+                      }}
+                    />
+                  )}
                 </Form.Item>
               </Col>
 
@@ -3370,18 +3665,37 @@ export default function SaleInvoice() {
                   }
                   name="ship_to"
                 >
-                  <Input
-                    ref={shipToRef}
-                    placeholder="Destination city"
-                    className="font-semibold"
-                    style={{ height: "38px", fontSize: "13px" }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        distanceKmRef.current?.focus();
-                      }
-                    }}
-                  />
+                  {isDirect ? (
+                    <Select
+                      ref={shipToRef}
+                      showSearch
+                      allowClear
+                      placeholder="Select Ship To"
+                      className="font-semibold"
+                      style={{ height: "38px" }}
+                      options={dispatchToOptions.map((v) => ({ value: v, label: v }))}
+                      notFoundContent="No route for this Despatch From in the Distance Master"
+                      open={shipToOpen}
+                      onOpenChange={setShipToOpen}
+                      onChange={(v) => {
+                        handleShipToChange(v);
+                        if (v) goDistance();
+                      }}
+                    />
+                  ) : (
+                    <Input
+                      ref={shipToRef}
+                      placeholder="Destination city"
+                      className="font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          distanceKmRef.current?.focus();
+                        }
+                      }}
+                    />
+                  )}
                 </Form.Item>
               </Col>
 
@@ -3399,7 +3713,7 @@ export default function SaleInvoice() {
                 >
                   <InputNumber
                     ref={distanceKmRef}
-                    placeholder="Enter Distance (KM)"
+                    placeholder={isDirect ? "Auto (Distance Master)" : "Enter Distance (KM)"}
                     className="w-full font-semibold border-amber-300!"
                     min={0}
                     style={{ height: "38px", fontSize: "13px" }}

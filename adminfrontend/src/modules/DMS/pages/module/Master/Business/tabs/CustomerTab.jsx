@@ -35,11 +35,7 @@ import {
   deleteAdminCustomer,
 } from "../../../../../../../api/customer";
 import { DatePicker } from "antd";
-import {
-  ApprovalStatusTag,
-  ApprovalActions,
-} from "../../../../../../../components/common/MasterApproval";
-import { MASTER_ENDPOINTS } from "../../../../../../../api/masterApproval";
+import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
 import { useAuth } from "../../../../../../../context/AuthContext";
 import dayjs from "dayjs";
 
@@ -591,17 +587,6 @@ export default function CustomerTab() {
       render: (_, record) => <ApprovalStatusTag record={record} />,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Approval</span>,
-      render: (_, record) => (
-        <ApprovalActions
-          record={record}
-          endpoint={MASTER_ENDPOINTS.customer}
-          id={record.id}
-          onChanged={fetchCustomers}
-        />
-      ),
-    },
-    {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
       render: (_, record) => (
         <div className="flex gap-3">
@@ -906,7 +891,7 @@ export default function CustomerTab() {
                   label="Status"
                   name="status"
                   rules={[{ required: true, message: "Please select status" }]}
-                  extra={!isAdmin ? "Only admin can change status. New records stay Inactive until approved." : undefined}
+                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
                 >
                   <Select
                     className={selectClass}
