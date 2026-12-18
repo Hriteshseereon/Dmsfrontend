@@ -25,6 +25,7 @@ import {
   ShopOutlined,
   CarOutlined,
   InboxOutlined,
+  WarningOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { exportToExcel } from "../../../../../utils/exportToExcel";
@@ -32,7 +33,9 @@ import {
   getStockStatusSuppliers,
   getStockStatusReport,
   getSummaryStockStatementReport,
+  getTransitLossReport,
 } from "../../../../../api/sales";
+import { getCurrentFinancialYear } from "../../../../../utils/financialYear";
 // The same depot / branch list the Receive form of the In-Transit screen uses
 import { getDepoDetails } from "../../../../../api/purchase";
 import AppDatePicker from "../../../../../components/AppDatePicker";
@@ -114,12 +117,18 @@ const formatCurrency = (val) => {
   });
 };
 
+// First day of a financial year ("2026-2027" -> 01-04-2026); the current one when none is selected
+const fyStartOf = (fy) => {
+  const startYear = parseInt(String(fy || getCurrentFinancialYear()).split("-")[0], 10);
+  return dayjs(new Date(startYear, 3, 1));
+};
+
 export default function StockReport() {
   const currentOrgId = useSessionStore((state) => state.currentOrgId);
   const selectedFY = useSelectedFinancialYear();
 
   // Active Tab: "intransit" (goods still on the vehicle) | "physical" (received, not yet sold)
-  // | "summary" (Summary Stock Statement)
+  // | "summary" (Summary Stock Statement) | "loss" (Transit Loss: disputes entered when invoices were received)
   const [activeTab, setActiveTab] = useState("intransit");
   const isStockTab = activeTab === "intransit" || activeTab === "physical";
 
@@ -138,10 +147,22 @@ export default function StockReport() {
   const [loadingStatus, setLoadingStatus] = useState(false);
 
   // Tab 2 (Summary Statement) Filters & Data
-  const [fromDate, setFromDate] = useState(dayjs().subtract(7, "day"));
+  // The From Date starts at the first day of the financial year (01-04-2026 for FY 2026-2027)
+  const [fromDate, setFromDate] = useState(() => fyStartOf(selectedFY));
   const [toDate, setToDate] = useState(dayjs());
   const [summaryData, setSummaryData] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
+
+  // Tab 4 (Transit Loss) data - uses the same From / To Date and supplier filters
+  const [lossData, setLossData] = useState(null);
+  const [loadingLoss, setLoadingLoss] = useState(false);
+  const lossRows = lossData?.rows || [];
+
+  // Another financial year chosen: the From Date goes to that year's first day
+  const selectedFYKey = selectedFY || "";
+  useEffect(() => {
+    setFromDate(fyStartOf(selectedFY));
+  }, [selectedFYKey]);
 
   /* ---------------- LOAD MASTER DROPDOWNS ---------------- */
   useEffect(() => {
@@ -241,17 +262,54 @@ export default function StockReport() {
     }
   };
 
+  /* ---------------- FETCH TRANSIT LOSS (TAB 4) ---------------- */
+  const fetchTransitLoss = async () => {
+    if (!fromDate || !toDate) {
+      message.warning("Please select From Date and To Date");
+      return;
+    }
+    setLoadingLoss(true);
+    try {
+      const params = {
+        from_date: fromDate.format("YYYY-MM-DD"),
+        to_date: toDate.format("YYYY-MM-DD"),
+      };
+      if (selectedSupplier && selectedSupplier !== ALL_SUPPLIERS) {
+        params.supplier_name = selectedSupplier;
+      }
+      const res = await getTransitLossReport(params);
+      setLossData(res?.data !== undefined ? res.data : res);
+    } catch (err) {
+      console.error("Error fetching transit loss:", err);
+      message.error("Failed to load transit loss data");
+      setLossData(null);
+    } finally {
+      setLoadingLoss(false);
+    }
+  };
+
   // Auto-fetch when the tab or a filter changes (the date too, so the report follows the chosen date).
   // Wait for the Direct / depot list so a depot id is available for the filter.
   const asOnKey = asOnDate ? asOnDate.format("YYYY-MM-DD") : "";
+  const fromKey = fromDate ? fromDate.format("YYYY-MM-DD") : "";
+  const toKey = toDate ? toDate.format("YYYY-MM-DD") : "";
   useEffect(() => {
     if (plants.length === 0) return;
     if (isStockTab) {
       fetchStockStatus(activeTab);
+    } else if (activeTab === "loss") {
+      fetchTransitLoss();
     } else {
       fetchSummaryStatement();
     }
   }, [activeTab, selectedSupplier, selectedPlant, asOnKey, plants.length]);
+
+  // The From / To Date of the Summary and Transit Loss tabs apply as soon as they are changed
+  useEffect(() => {
+    if (plants.length === 0 || isStockTab) return;
+    if (activeTab === "loss") fetchTransitLoss();
+    else fetchSummaryStatement();
+  }, [fromKey, toKey]);
 
   // Letters A, B, C ... for the groups and one running serial number (1, 2, 3 ...) over all items
   const reportGroups = useMemo(() => {
@@ -326,10 +384,60 @@ export default function StockReport() {
       }
     });
 
+    if (statusData.grand_total) {
+      rows.push({
+        "SL. NO.": "",
+        "ITEM NAME / FLAVOUR": "GRAND TOTAL",
+        UNIT: "",
+        "QTY.": Number(statusData.grand_total.qty || 0),
+        AMOUNT: Number(statusData.grand_total.amount || 0),
+        "NET WT PER UNIT": "",
+        "TOTAL NET WT": Number(statusData.grand_total.total_net_wt || 0),
+        "GROSS WT PER UNIT": "",
+        "TOTAL GROSS WT": Number(statusData.grand_total.total_gross_wt || 0),
+      });
+    }
+
     exportToExcel(
       rows,
       `${activeTab === "physical" ? "Physical" : "In_Transit"}_Stock_${asOnDate.format("DD_MM_YYYY")}`,
       activeTab === "physical" ? "PhysicalStock" : "InTransitStock"
+    );
+  };
+
+  const exportTransitLossExcel = () => {
+    if (!lossRows.length) {
+      message.info("No data available to export");
+      return;
+    }
+    const rows = lossRows.map((r) => ({
+      "SL. NO.": r.sl_no,
+      "RECEIVED ON": r.stock_received_on,
+      "INVOICE NO": r.invoice_no,
+      "INVOICE DATE": r.invoice_date,
+      SUPPLIER: r.supplier_name,
+      "LR NO": r.lr_no,
+      "VEHICLE NO": r.vehicle_no,
+      "ITEM NAME": r.item_name,
+      UNIT: r.unit,
+      "INVOICE QTY": Number(r.invoiced_qty || 0),
+      "RECEIVED QTY": Number(r.received_qty || 0),
+      "DISPUTE QTY": Number(r.claim_qty || 0),
+      "DISPUTE UNIT": r.claim_unit,
+      REASON: r.claim_reason,
+      RATE: Number(r.rate || 0),
+      "CLAIM AMOUNT": Number(r.claim_amount || 0),
+      NARRATION: r.narration,
+    }));
+    rows.push({
+      "SL. NO.": "",
+      "RECEIVED ON": "TOTAL",
+      "CLAIM AMOUNT": Number(lossData?.grand_total?.claim_amount || 0),
+    });
+    exportToExcel(
+      rows,
+      `Transit_Loss_${fromDate.format("DD_MM_YYYY")}_to_${toDate.format("DD_MM_YYYY")}`,
+      "TransitLoss",
     );
   };
 
@@ -462,6 +570,15 @@ export default function StockReport() {
                   </span>
                 ),
               },
+              {
+                key: "loss",
+                label: (
+                  <span className="font-bold flex items-center gap-1.5 px-1">
+                    <WarningOutlined />
+                    Transit Loss
+                  </span>
+                ),
+              },
             ]}
           />
         </div>
@@ -512,7 +629,8 @@ export default function StockReport() {
             </div>
           </Col>
 
-          {/* 2. Depo / Direct */}
+          {/* 2. Depo / Direct (Transit Loss lists every location, so it has no such filter) */}
+          {activeTab !== "loss" && (
           <Col xs={24} sm={12} md={5}>
             <div>
               <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
@@ -544,6 +662,7 @@ export default function StockReport() {
               </Select>
             </div>
           </Col>
+          )}
 
           {/* 3. Date Selection (Single date for Tab 1 vs Date Range for Tab 2) */}
           {isStockTab ? (
@@ -574,7 +693,7 @@ export default function StockReport() {
                     className="w-full font-semibold"
                     style={{ height: "38px", fontSize: "13px" }}
                     value={fromDate}
-                    onChange={(d) => setFromDate(d || dayjs().subtract(7, "day"))}
+                    onChange={(d) => setFromDate(d || fyStartOf(selectedFY))}
                     allowClear={false}
                   />
                 </div>
@@ -605,16 +724,28 @@ export default function StockReport() {
                 icon={<SearchOutlined />}
                 className="bg-amber-500! hover:bg-amber-600! border-none! font-semibold"
                 style={{ height: "38px" }}
-                loading={isStockTab ? loadingStatus : loadingSummary}
-                onClick={() => (isStockTab ? fetchStockStatus(activeTab) : fetchSummaryStatement())}
+                loading={isStockTab ? loadingStatus : activeTab === "loss" ? loadingLoss : loadingSummary}
+                onClick={() =>
+                  isStockTab
+                    ? fetchStockStatus(activeTab)
+                    : activeTab === "loss"
+                      ? fetchTransitLoss()
+                      : fetchSummaryStatement()
+                }
               >
-                {isStockTab ? "Generate Report" : "Generate Statement"}
+                {activeTab === "summary" ? "Generate Statement" : "Generate Report"}
               </Button>
               <Button
                 icon={<DownloadOutlined />}
                 className="border-amber-400! text-amber-700! hover:bg-amber-100! font-semibold"
                 style={{ height: "38px" }}
-                onClick={isStockTab ? exportStockStatusExcel : exportSummaryStatementExcel}
+                onClick={
+                  isStockTab
+                    ? exportStockStatusExcel
+                    : activeTab === "loss"
+                      ? exportTransitLossExcel
+                      : exportSummaryStatementExcel
+                }
               >
                 Export
               </Button>
@@ -997,6 +1128,47 @@ export default function StockReport() {
                         )}
                       </React.Fragment>
                     ))}
+
+                    {/* GRAND TOTAL ROW of the whole report (all groups together) */}
+                    {statusData?.grand_total && (
+                      <tr
+                        style={{
+                          backgroundColor: "#FEE2E2",
+                          fontWeight: 900,
+                          color: "#991B1B",
+                          fontSize: "13.5px",
+                          borderTop: "2px solid #DC2626",
+                          borderBottom: "2px solid #DC2626",
+                        }}
+                      >
+                        <td
+                          colSpan={3}
+                          style={{
+                            border: "1.5px solid #F87171",
+                            padding: "8px 10px",
+                            textAlign: "center",
+                            fontWeight: 900,
+                            letterSpacing: "1px",
+                          }}
+                        >
+                          GRAND TOTAL
+                        </td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right", fontWeight: 900 }}>
+                          {formatNum(statusData.grand_total.qty, 3)}
+                        </td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right", fontWeight: 900 }}>
+                          {formatCurrency(statusData.grand_total.amount)}
+                        </td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right" }}>-</td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right", fontWeight: 900 }}>
+                          {formatNum(statusData.grand_total.total_net_wt, 3)}
+                        </td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right" }}>-</td>
+                        <td style={{ border: "1.5px solid #F87171", padding: "8px", textAlign: "right", fontWeight: 900 }}>
+                          {formatNum(statusData.grand_total.total_gross_wt, 3)}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1491,6 +1663,149 @@ export default function StockReport() {
                 </table>
               </div>
             </div>
+          )}
+        </Card>
+      )}
+
+      {/* ----------------------------------------------------------------- */}
+      {/* TAB 4: TRANSIT LOSS - disputes entered when the invoices were received */}
+      {/* ----------------------------------------------------------------- */}
+      {activeTab === "loss" && (
+        <Card
+          size="small"
+          className="border-2 border-amber-400 shadow-md bg-white print-container overflow-hidden"
+          styles={{ body: { padding: 0 } }}
+        >
+          <div
+            style={{
+              backgroundColor: "#FEF08A",
+              textAlign: "center",
+              padding: "10px",
+              borderBottom: "2px solid #CA8A04",
+            }}
+          >
+            <h3
+              style={{
+                margin: 0,
+                textTransform: "uppercase",
+                fontWeight: 900,
+                fontSize: "17px",
+                color: "#78350F",
+                letterSpacing: "0.5px",
+              }}
+            >
+              AUM AGRO ASSOCIATES PRIVATE LIMITED
+            </h3>
+          </div>
+          <div
+            style={{
+              backgroundColor: "#FED7AA",
+              padding: "8px 14px",
+              borderBottom: "1px solid #D97706",
+              fontWeight: 800,
+              fontSize: "13px",
+              color: "#7C2D12",
+              display: "flex",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
+            }}
+          >
+            <span>
+              COMPANY NAME :{" "}
+              <span style={{ color: "#431407", fontWeight: 900 }}>{supplierLabel}</span>
+            </span>
+            <span>
+              TRANSIT LOSS (DISPUTES) FROM DT.{" "}
+              <span className="font-mono">{fromDate ? fromDate.format("DD-MM-YYYY") : "-"}</span> TO DT.{" "}
+              <span className="font-mono">{toDate ? toDate.format("DD-MM-YYYY") : "-"}</span>
+            </span>
+          </div>
+          {loadingLoss ? (
+            <div className="py-20 text-center">
+              <Spin size="large" tip="Loading transit loss..." />
+            </div>
+          ) : lossRows.length === 0 ? (
+            <div className="py-16 text-center">
+              <Empty
+                description={
+                  <div className="text-gray-600 font-medium">
+                    No disputed receipts found for{" "}
+                    <strong className="text-amber-800">{supplierLabel}</strong> between{" "}
+                    {fromDate ? fromDate.format("DD-MM-YYYY") : "-"} and{" "}
+                    {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
+                  </div>
+                }
+              />
+            </div>
+          ) : (
+            <Table
+              size="small"
+              bordered
+              rowKey="id"
+              pagination={false}
+              dataSource={lossRows}
+              scroll={{ x: 1650 }}
+              columns={[
+                { title: "SL.", dataIndex: "sl_no", width: 55, align: "center" },
+                { title: "Received On", dataIndex: "stock_received_on", width: 105 },
+                {
+                  title: "Invoice No",
+                  dataIndex: "invoice_no",
+                  width: 130,
+                  render: (v) => <span className="font-bold text-amber-900">{v || "-"}</span>,
+                },
+                { title: "Invoice Date", dataIndex: "invoice_date", width: 105 },
+                { title: "Supplier", dataIndex: "supplier_name", width: 170 },
+                { title: "LR No", dataIndex: "lr_no", width: 110 },
+                { title: "Vehicle No", dataIndex: "vehicle_no", width: 110 },
+                { title: "Item Name", dataIndex: "item_name", width: 190 },
+                { title: "Unit", dataIndex: "unit", width: 65, align: "center" },
+                { title: "Invoice Qty", dataIndex: "invoiced_qty", width: 95, align: "right", render: (v) => formatNum(v, 2) },
+                { title: "Received Qty", dataIndex: "received_qty", width: 100, align: "right", render: (v) => formatNum(v, 2) },
+                {
+                  title: "Dispute Qty",
+                  dataIndex: "claim_qty",
+                  width: 120,
+                  align: "right",
+                  render: (v, r) => (
+                    <span className="font-bold text-red-700">
+                      {formatNum(v, 2)} {r.claim_unit || ""}
+                    </span>
+                  ),
+                },
+                {
+                  title: "Reason",
+                  dataIndex: "claim_reason",
+                  width: 95,
+                  render: (v) => (v ? <Tag color="red">{v}</Tag> : "-"),
+                },
+                { title: "Rate (₹)", dataIndex: "rate", width: 90, align: "right", render: (v) => formatCurrency(v) },
+                {
+                  title: "Claim Amount (₹)",
+                  dataIndex: "claim_amount",
+                  width: 125,
+                  align: "right",
+                  render: (v) => <span className="font-bold">{formatCurrency(v)}</span>,
+                },
+                { title: "Narration", dataIndex: "narration", width: 190, render: (v) => v || "-" },
+              ]}
+              summary={() => (
+                <Table.Summary fixed>
+                  <Table.Summary.Row style={{ backgroundColor: "#FEE2E2", fontWeight: 900, color: "#991B1B" }}>
+                    <Table.Summary.Cell index={0} colSpan={12} align="center">
+                      TOTAL ({lossData?.grand_total?.disputes ?? lossRows.length} disputes in{" "}
+                      {lossData?.grand_total?.invoices ?? "-"} invoice(s))
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={12} colSpan={2} />
+                    <Table.Summary.Cell index={14} align="right">
+                      {formatCurrency(lossData?.grand_total?.claim_amount)}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={15} />
+                  </Table.Summary.Row>
+                </Table.Summary>
+              )}
+            />
           )}
         </Card>
       )}
