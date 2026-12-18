@@ -1,20 +1,13 @@
-
-// Dashboard.jsx
-import React from "react";
-import { Card } from "antd";
+import React, { useEffect, useState } from "react";
+import { Card, Table, Tag } from "antd";
 import {
-  RiseOutlined,
-  ShoppingCartOutlined,
   FileTextOutlined,
-  ReloadOutlined,
-  DeliveredProcedureOutlined,
-  BarChartOutlined,
-  ClockCircleOutlined,
-  TruckOutlined,
+  FileDoneOutlined,
+  CarOutlined,
+  CheckCircleOutlined,
+  WalletOutlined,
 } from "@ant-design/icons";
 import {
-  LineChart,
-  Line,
   XAxis,
   YAxis,
   Tooltip,
@@ -26,258 +19,182 @@ import {
   Bar,
 } from "recharts";
 import { useNavigate } from "react-router-dom";
+import { getDashboardData } from "../api/dashboard";
+import { fmtDate, fmtMoney, fmtQty, toNumber, STATUS_COLORS } from "../utils/format";
 
-// ================== JSON DATA ==================
-const dashboardData = {
+const COLORS = ["#f59e0b", "#fbbf24", "#fcd34d", "#fde68a", "#78350f", "#b45309"];
 
-  quickActions: [
-    {
-      title: "Contract",
-      description: "Manage contracts",
-      count: 42,
-      icon: <FileTextOutlined />,
-      color: "amber",
-      route: "/contract",
-      bg: "bg-amber-100",
-    },
-    {
-      title: "Order",
-      description: "Process orders",
-      count: 35,
-      icon: <ShoppingCartOutlined />,
-      color: "amber",
-      route: "/order",
-      bg: "bg-amber-100",
-    },
-    {
-      title: "Rise Dispute",
-      description: "Handle returns",
-      count: 4,
-           icon: <RiseOutlined />,
-      color: "amber",
-      route: "/rise-dispute",
-      bg: "bg-amber-100",
-    },
-
-    {
-      title: "Delivery Status",
-      description: "Track deliveries",
-      count: 28,
-   
-      icon: <DeliveredProcedureOutlined />,
-      color: "amber",
-      route: "/deliverey-status",
-      bg: "bg-amber-100",
-    },
-
-    {
-      title: "Pending Orders",
-      description: "Track pending orders",
-      count: 28,
-      icon: <ClockCircleOutlined />,
-      color: "amber",
-      route: "/pending-transaction",
-      bg: "bg-amber-100",
-    },
-    {
-      title: "Approved Orders",
-      description: "Track Approved deliveries",
-      count: 28,
-      icon: <TruckOutlined />,
-      color: "amber",
-      route: "/approved-deliveries",
-      bg: "bg-amber-100",
-    },
-   
-
-  ],
-  revenueTrend: [
-    { month: "Apr", revenue: 12 },
-    { month: "May", revenue: 14 },
-    { month: "Jun", revenue: 16 },
-    { month: "Jul", revenue: 18 },
-    { month: "Aug", revenue: 18.5 },
-    { month: "Sep", revenue: 19.5 },
-  ],
-  salesDistribution: [
-    { name: "Sunflower Oil", value: 33 },
-    { name: "Mustard Oil", value: 24 },
-    { name: "Soybean Oil", value: 21 },
-    { name: "Groundnut Oil", value: 9 },
-    { name: "Coconut Oil", value: 13 },
-  ],
-  locationPerformance: [
-    { city: "Bhubaneswar", revenue: 670000 },
-    { city: "Cuttack", revenue: 550000 },
-    { city: "Puri", revenue: 320000 },
-    { city: "Berhampur", revenue: 234000 },
-    { city: "Rourkela", revenue: 180000 },
-  ],
-  activities: [
-    { text: "Contract with Mahesh Traders created", time: "5 minutes ago" },
-    { text: "Sunflower Oil order delivered to Puri", time: "25 minutes ago" },
-    { text: "Return processed for Raj Enterprises", time: "1 hour ago" },
-    { text: "Monthly Odisha report generated", time: "3 hours ago" },
-    { text: "New contract with Shree Distributors", time: "5 hours ago" },
-  ],
+const EMPTY = {
+  summary: {},
+  invoice_line_chart: [],
+  invoice_pie_chart: [],
+  recent_invoices: [],
 };
 
-const COLORS = ["#f59e0b", "#fbbf24", "#fcd34d", "#fde68a", "#78350f"];
-
-// ================== COMPONENT ==================
 export default function Dashboard() {
   const navigate = useNavigate();
+  const [data, setData] = useState(EMPTY);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getDashboardData();
+        setData({
+          summary: res?.summary ?? {},
+          invoice_line_chart: res?.invoice_line_chart ?? [],
+          invoice_pie_chart: res?.invoice_pie_chart ?? [],
+          recent_invoices: res?.recent_invoices ?? [],
+        });
+      } catch (error) {
+        console.error("Failed to fetch dashboard data:", error);
+      }
+    })();
+  }, []);
+
+  const s = data.summary;
+
+  const cards = [
+    {
+      title: "Sale Contracts",
+      value: s.total_contracts ?? 0,
+      sub: `${s.approved_contracts ?? 0} approved · ${s.pending_contracts ?? 0} pending`,
+      icon: <FileTextOutlined />,
+      route: "/contract",
+    },
+    {
+      title: "Invoices",
+      value: s.total_invoices ?? 0,
+      sub: `Qty ${fmtQty(s.total_invoiced_qty)}`,
+      icon: <FileDoneOutlined />,
+      route: "/invoices",
+    },
+    {
+      title: "On the Way",
+      value: s.in_transit_invoices ?? 0,
+      sub: "Dispatched / in transit",
+      icon: <CarOutlined />,
+      route: "/invoices",
+    },
+    {
+      title: "Delivered",
+      value: s.delivered_invoices ?? 0,
+      sub: "Invoices delivered",
+      icon: <CheckCircleOutlined />,
+      route: "/invoices",
+    },
+    {
+      title: "Total Invoiced",
+      value: fmtMoney(s.total_invoiced_amount),
+      sub: "View ledger",
+      icon: <WalletOutlined />,
+      route: "/ledger",
+    },
+  ];
+
+  const pieData = data.invoice_pie_chart
+    .map((p) => ({ name: p.product_name, value: toNumber(p.qty) }))
+    .filter((p) => p.value > 0);
+  const barData = data.invoice_line_chart.map((m) => ({
+    month: m.month,
+    amount: toNumber(m.amount),
+    count: m.count,
+  }));
+
+  const columns = [
+    { title: "Invoice No", dataIndex: "sale_invoice_number" },
+    { title: "Date", dataIndex: "invoice_date", render: fmtDate },
+    { title: "Vehicle", dataIndex: "vehicle_number", render: (v) => v || "-" },
+    { title: "LR No", dataIndex: "lr_no", render: (v) => v || "-" },
+    {
+      title: "Amount",
+      dataIndex: "grand_total",
+      align: "right",
+      render: fmtMoney,
+    },
+    {
+      title: "Status",
+      dataIndex: "current_delivery_status",
+      render: (st) => <Tag color={STATUS_COLORS[st] || "default"}>{st || "-"}</Tag>,
+    },
+  ];
 
   return (
     <div className="p-0 space-y-4 text-amber-800">
-
-    <div>
-  <h2 className="text-xl font-bold text-amber-700">Quick Actions</h2>
-  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-    {dashboardData.quickActions.map((action, index) => (
-      <Card
-        key={index}
-        className="shadow-sm! rounded-xl! cursor-pointer! hover:shadow-md! bg-amber-50! h-37! border! border-amber-400!"
-        onClick={() => navigate(action.route)}
-      >
-        {/* Row: text left, icon right */}
-        <div className="flex items-start justify-between">
-          {/* LEFT: title + description + count */}
-          <div className="flex-1 pr-2">
-            <h3 className="text-lg font-bold mt-1 text-amber-800">
-              {action.title}
-            </h3>
-            <p className="text-amber-600 text-xs">{action.description}</p>
-            <div className="flex justify-between items-center w-full mt-2">
-              <span className="text-lg font-bold text-amber-700">
-                {action.count}
-              </span>
-              
-            </div>
-          </div>
-
-          {/* RIGHT: icon */}
-          <div className="ml-2 flex items-start">
-            {React.cloneElement(action.icon, {
-              className: `text-2xl! text-${action.color}-600!`,
-            })}
-          </div>
-        </div>
-      </Card>
-    ))}
-  </div>
-</div>
-
-
-      {/* CHARTS */}
-      <div className="grid grid-cols-1 pt-4 md:grid-cols-2 gap-6">
-        {/* Product Distribution */}
-        <Card className="rounded-xl!">
-          <h3 className="font-semibold mb-2 text-amber-700">
-            Product Distribution
-          </h3>
-          <p className="text-sm text-amber-600 mb-4">
-            Ruchi Soya edible oils performance
-          </p>
-          <ResponsiveContainer width="100%" height={300}>
-            <PieChart>
-              <Pie
-                data={dashboardData.salesDistribution}
-                dataKey="value"
-                cx="50%"
-                cy="50%"
-                outerRadius={100}
-                label={({ name, percent }) =>
-                  `${name} ${(percent * 100).toFixed(0)}%`
-                }
-              >
-                {dashboardData.salesDistribution.map((entry, index) => (
-                  <Cell
-                    key={`cell-${index}`}
-                    fill={COLORS[index % COLORS.length]}
-                  />
-                ))}
-              </Pie>
-              <Tooltip />
-
-            </PieChart>
-          </ResponsiveContainer>
-        </Card>
-        <Card className=" rounded-xl! ">
-          <h3 className="font-semibold text-amber-700">Recent Activity</h3>
-          <p className="text-sm text-amber-600 mb-3">
-            Latest system updates
-          </p>
-          <div className="space-y-3">
-            {dashboardData.activities.map((activity, index) => (
-              <div
-                key={index}
-                className="flex items-start space-x-4 hover:bg-amber-100 rounded-lg transition"
-              >
-                <span className="w-2 h-2 mt-2 rounded-full bg-amber-600 shrink-0"></span>
+      <div>
+        <h2 className="text-xl font-bold text-amber-700">Overview</h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-4">
+          {cards.map((c) => (
+            <Card
+              key={c.title}
+              className="shadow-sm! rounded-xl! cursor-pointer! hover:shadow-md! bg-amber-50! border! border-amber-400!"
+              onClick={() => navigate(c.route)}
+            >
+              <div className="flex items-start justify-between">
                 <div>
-                  <p className="text-sm font-medium text-amber-800">
-                    {activity.text}
-                  </p>
-                  <p className="text-xs m-0 text-amber-600">
-                    {activity.time}
-                  </p>
+                  <h3 className="text-sm font-semibold text-amber-800">{c.title}</h3>
+                  <div className="text-2xl font-bold text-amber-700 mt-1">{c.value}</div>
+                  <p className="text-amber-600 text-xs mt-1">{c.sub}</p>
                 </div>
+                {React.cloneElement(c.icon, { className: "text-2xl! text-amber-600!" })}
               </div>
-            ))}
-          </div>
-        </Card>
-
-
-
+            </Card>
+          ))}
+        </div>
       </div>
 
-
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Revenue Trend */}
-        <Card className="rounded-xl! ">
-          <h3 className="font-semibold mb-2 text-amber-700">Revenue Trend</h3>
-          <p className="text-sm text-amber-600 mb-4">
-            Monthly revenue and order trends
-          </p>
-          <ResponsiveContainer width="100%" height={250}>
-            <LineChart data={dashboardData.revenueTrend}>
+        <Card className="rounded-xl!">
+          <h3 className="font-semibold mb-2 text-amber-700">Invoice Amount by Month</h3>
+          <p className="text-sm text-amber-600 mb-4">Total invoiced value per month</p>
+          <ResponsiveContainer width="100%" height={280}>
+            <BarChart data={barData} barCategoryGap="20%">
               <XAxis dataKey="month" stroke="#b45309" />
               <YAxis stroke="#b45309" />
-              <Tooltip />
-              <Line
-                type="monotone"
-                dataKey="revenue"
-                stroke="#b45309"
-                fill="#f59e0b"
-              />
-
-            </LineChart>
-          </ResponsiveContainer>
-        </Card>
-        {/* Location Performance */}
-
-        <Card className=" rounded-xl! ">
-          <h3 className="font-semibold mb-2 text-amber-700">
-            Location Performance
-          </h3>
-          <p className="text-sm text-amber-600 mb-4">
-            Orders and revenue by Odisha cities
-          </p>
-          <ResponsiveContainer width="100%" height={250}>
-            <BarChart data={dashboardData.locationPerformance}>
-              <XAxis dataKey="city" stroke="#b45309" />
-              <YAxis stroke="#b45309" />
-              <Tooltip />
-              <Bar dataKey="revenue" fill="#f59e0b" barSize={30} />
+              <Tooltip formatter={(v) => fmtMoney(v)} />
+              <Bar dataKey="amount" name="Amount" fill="#f59e0b" barSize={36} />
             </BarChart>
           </ResponsiveContainer>
         </Card>
 
-
-
+        <Card className="rounded-xl!">
+          <h3 className="font-semibold mb-2 text-amber-700">Items Received</h3>
+          <p className="text-sm text-amber-600 mb-4">Invoiced quantity by item</p>
+          <ResponsiveContainer width="100%" height={280}>
+            <PieChart>
+              <Pie
+                data={pieData}
+                dataKey="value"
+                cx="50%"
+                cy="50%"
+                outerRadius={100}
+                label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+              >
+                {pieData.map((_, i) => (
+                  <Cell key={i} fill={COLORS[i % COLORS.length]} />
+                ))}
+              </Pie>
+              <Tooltip />
+            </PieChart>
+          </ResponsiveContainer>
+        </Card>
       </div>
+
+      <Card className="rounded-xl!">
+        <div className="flex justify-between items-center mb-2">
+          <h3 className="font-semibold text-amber-700">Recent Invoices</h3>
+          <a className="text-amber-600!" onClick={() => navigate("/invoices")}>
+            View all
+          </a>
+        </div>
+        <Table
+          size="small"
+          rowKey="sale_invoice_id"
+          columns={columns}
+          dataSource={data.recent_invoices}
+          pagination={false}
+          locale={{ emptyText: "No invoices yet" }}
+        />
+      </Card>
     </div>
   );
 }
-

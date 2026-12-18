@@ -1,5 +1,4 @@
-// SaleOrdersInvoice.jsx
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Table,
   Input,
@@ -24,10 +23,19 @@ import {
   FilterOutlined,
   DeleteOutlined,
 } from "@ant-design/icons";
+import { exportToExcel } from "../../../../../utils/exportToExcel";
+import {
+  createFinancialYearDisabledDate,
+  useSelectedFinancialYear,
+} from "../../../../../utils/financialYearValidation";
+import {
+  saveSalesDraft,
+  loadSalesDraft,
+  deleteSalesDraft,
+  getAllSalesDrafts,
+} from "../../../../../utils/salesDraftUtils";
 import dayjs from "dayjs";
 import {
-  getContractpersonName,
-  getContractDetailsbyPerson,
   salesContractItems,
   createSalesOrder,
   getSalesOrders,
@@ -35,173 +43,186 @@ import {
   updateSalesOrder,
   getCustomersByOrganisation,
   getAllSalesContracts,
+  getSalesValidContractGroups,
 } from "../../../../../api/sales";
-import { getAdminCustomerDetails } from "../../../../../api/customer";
 /* ------------------ data (use your salesOrderJSON) ------------------ */
-const salesOrderJSON = {
-  initialData: [
-    {
-      key: 1,
-      soudaNo: "SOUDA-001",
-      companyName: "ABC Oils Ltd",
-      customerName: "Bhubaneswar Market",
-      customerEmail: "contact@bhubaneswarmarket.com",
-      orderDate: "2025-10-01",
-      deliveryAddress: "Plot 12, Industrial Estate, Bhubaneswar, Odisha",
-      deliveryDate: "2025-10-05",
-      depoName: "Depo A",
-      brokerName: "Broker 1",
-      saleType: "Local",
-      transporter: "Blue Transport",
-      vehicleNo: "OD-05-AB-1234",
-      driverName: "Rajesh Kumar",
-      phoneNo: "9876543210",
-      route: "Bhubaneswar to Cuttack",
-      billType: "Tax Invoice",
-      waybillNo: "WB-001",
-      billMode: "Credit",
-      uom: "Ltrs",
-      status: "Approved",
-      location: "Warehouse A",
-      type: "Retail",
-      contracts: [
-        {
-          contractNo: "CNT-001",
-          items: [
-            {
-              lineKey: 1,
-              item: "Mustard Oil",
-              itemCode: "ITM001",
-              uom: "Ltrs",
-              qty: 2000,
-              freeQty: 100,
-              totalQty: 2100,
-              grossWt: 2100,
-              totalGrossWt: 2100,
-              rate: 125,
-              amount: 2000 * 125,
-              discountPercent: 5,
-              discountAmt: Math.round((2000 * 125 * 5) / 100),
-              totalAmount: Math.round(2000 * 125 - (2000 * 125 * 5) / 100),
-            },
-            {
-              lineKey: 2,
-              item: "Sunflower Oil",
-              itemCode: "ITM002",
-              uom: "Ltrs",
-              qty: 500,
-              freeQty: 0,
-              totalQty: 500,
-              grossWt: 500,
-              totalGrossWt: 500,
-              rate: 95,
-              amount: 500 * 95,
-              discountPercent: 2,
-              discountAmt: Math.round((500 * 95 * 2) / 100),
-              totalAmount: Math.round(500 * 95 - (500 * 95 * 2) / 100),
-            },
-          ],
-        },
-        {
-          contractNo: "CNT-002",
-          items: [
-            {
-              lineKey: 3,
-              item: "Coconut Oil",
-              itemCode: "ITM003",
-              uom: "Ltrs",
-              qty: 300,
-              freeQty: 0,
-              totalQty: 300,
-              grossWt: 300,
-              totalGrossWt: 300,
-              rate: 150,
-              amount: 300 * 150,
-              discountPercent: 0,
-              discountAmt: 0,
-              totalAmount: 45000,
-            },
-          ],
-        },
-      ],
-      orderTaxAndTotals: {
-        grossAmountTotal: 342500,
-        discountTotal: 13450,
-        taxableAmount: 329050,
-        sgstPercent: 5,
-        cgstPercent: 5,
-        igstPercent: 0,
-        sgst: 16452,
-        cgst: 16452,
-        igst: 0,
-        totalGST: 32905,
-        tcsAmt: 500,
-        grandTotal: 362455,
-      },
-      orderTotals: {
-        qtyTotal: 2800,
-        freeQtyTotal: 100,
-        totalQty: 2900,
-      },
-    },
-  ],
-  itemOptions: [
-    { name: "Mustard Oil", code: "ITM001" },
-    { name: "Sunflower Oil", code: "ITM002" },
-    { name: "Coconut Oil", code: "ITM003" },
-  ],
-  uomOptions: ["Ltrs", "Kg"],
-  statusOptions: ["Approved", "Pending", "Rejected"],
-  typeOptions: ["Retail", "Wholesale"],
-  locationOptions: ["Warehouse A", "Warehouse B", "Warehouse C"],
-  depoOptions: ["Depo A", "Depo B", "Depo C"],
-  brokerOptions: ["Broker 1", "Broker 2", "Broker 3"],
-  saleTypeOptions: ["Local", "Interstate"],
-  billTypeOptions: ["Tax Invoice", "Retail Invoice"],
-  billModeOptions: ["Credit", "Cash"],
-  transporterOptions: ["Blue Transport", "Green Express", "Fast Logistics"],
-  routeOptions: [
-    "Bhubaneswar to Cuttack",
-    "Cuttack to Puri",
-    "Puri to Bhubaneswar",
-    "Bhubaneswar to Rourkela",
-  ],
-  soudaOptions: [
-    {
-      soudaNo: "SOUDA-001",
-      companyName: "ABC Oils Ltd",
-      customerName: "Bhubaneswar Market",
-      items: [
-        { item: "Mustard Oil", itemCode: "ITM001", rate: 125, uom: "Ltrs" },
-      ],
-    },
-    {
-      soudaNo: "SOUDA-002",
-      companyName: "XYZ Oils Ltd",
-      customerName: "Cuttack Market",
-      items: [
-        { item: "Sunflower Oil", itemCode: "ITM002", rate: 135, uom: "Ltrs" },
-      ],
-    },
-  ],
-};
 
 /* ------------------ component ------------------ */
 export default function SaleOrdersInvoice() {
-  const [data, setData] = useState(salesOrderJSON.initialData);
+  const [data, setData] = useState([]);
   const [searchText, setSearchText] = useState("");
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
-
+  const [formMode, setFormMode] = useState(null);
   const [addForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const [viewForm] = Form.useForm();
   const [contractPersonOptions, setContractPersonOptions] = useState([]);
   const [contractOptions, setContractOptions] = useState([]);
   // const [contractItems, setContractItems] = useState([]);
+  const selectedFY = useSelectedFinancialYear();
   const [contractItemsMap, setContractItemsMap] = useState({});
+
+  // Draft state
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [drafts, setDrafts] = useState([]);
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const autoSaveTimeoutRef = useRef(null);
+
+  // Draft functions
+  const handleAutoSave = (form, draftId) => {
+    if (autoSaveTimeoutRef.current) {
+      clearTimeout(autoSaveTimeoutRef.current);
+    }
+
+    autoSaveTimeoutRef.current = setTimeout(() => {
+      const values = form.getFieldsValue();
+      if (values && Object.keys(values).length > 0) {
+        saveSalesDraft(draftId, values, "orders");
+        setActiveDraftId(draftId);
+      }
+    }, 1500); // Auto-save after 1.5 seconds of inactivity
+  };
+
+  const handleManualSave = (form) => {
+    const values = form.getFieldsValue();
+    if (values && Object.keys(values).length > 0) {
+      const draftId = `sales-order-${Date.now()}`;
+      saveSalesDraft(draftId, values, "orders");
+      setActiveDraftId(draftId);
+      loadDraftsList();
+    }
+  };
+
+  const loadDraftsList = () => {
+    const allDrafts = getAllSalesDrafts("orders");
+    setDrafts(allDrafts);
+  };
+
+  const handleContinueDraft = (draft) => {
+    // Destructure out metadata fields before setting form values
+    const { id, component, savedAt, ...formValues } = draft;
+    addForm.setFieldsValue({
+      ...formValues,
+      deliveryDate: formValues.deliveryDate
+        ? dayjs(formValues.deliveryDate)
+        : null,
+      deliveryAddress:
+        formValues.deliveryAddress ||
+        formValues.address_line1 ||
+        formValues.address ||
+        "",
+    }); // ✅ Clean form values only
+    setActiveDraftId(draft.id);
+    setIsAddModalOpen(true);
+    setShowDrafts(false);
+  };
+
+  const handleDeleteDraft = (draftId) => {
+    deleteSalesDraft(draftId, "orders");
+    if (activeDraftId === draftId) {
+      setActiveDraftId(null);
+    }
+    loadDraftsList();
+  };
+
+  const handleFormValuesChange = (changedValues, allValues, form) => {
+    // Debug: log when deliveryDate changes
+    if (changedValues.deliveryDate !== undefined) {
+      console.log(
+        "Delivery Date changed:",
+        changedValues.deliveryDate,
+        typeof changedValues.deliveryDate,
+      );
+    }
+
+    // Auto-save on form changes (delayed to not interfere with form capture)
+    const draftId = activeDraftId || `sales-order-${Date.now()}`;
+    handleAutoSave(form, draftId);
+  };
+
+  // Load drafts on component mount
+  useEffect(() => {
+    loadDraftsList();
+  }, []);
+
+  // Clean up auto-save timeout on unmount
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimeoutRef.current) {
+        clearTimeout(autoSaveTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  // Draft Table Component
+  const DraftTable = () => (
+    <div className="mb-4">
+      <div className="flex justify-between items-center mb-2">
+        <h1></h1>
+        <Button
+          type="primary"
+          onClick={() => setShowDrafts(!showDrafts)}
+          className="!bg-amber-500 !hover:bg-amber-600"
+        >
+          {showDrafts ? "Hide Drafts" : "Show Drafts"}
+        </Button>
+      </div>
+
+      {showDrafts && (
+        <div className="border border-amber-300 rounded-lg p-4 bg-white">
+          {drafts.length === 0 ? (
+            <p className="text-gray-500 text-center py-4">No drafts found</p>
+          ) : (
+            <div className="space-y-2">
+              {drafts.map((draft) => (
+                <div
+                  key={draft.id}
+                  className="flex justify-between items-center p-3 border border-gray-200 rounded hover:bg-gray-50"
+                >
+                  <div className="flex-1">
+                    <div className="font-medium">
+                      {draft.customerName || "Sales Order Draft"}
+                    </div>
+                    <div className="text-sm text-gray-500">
+                      {draft.savedAt
+                        ? new Date(draft.savedAt).toLocaleString()
+                        : "Unknown time"}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      size="small"
+                      type="primary"
+                      onClick={() => handleContinueDraft(draft)}
+                      className="bg-amber-500! hover:bg-amber-600!"
+                    >
+                      Continue
+                    </Button>
+                    <Button
+                      size="small"
+                      danger
+                      onClick={() => handleDeleteDraft(draft.id)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  useEffect(() => {
+    fetchContracts();
+    fetchSalesOrders();
+    fetchContractPersons();
+  }, []);
 
   /* ---------- search filter ---------- */
   const fetchContractPersons = async () => {
@@ -213,34 +234,94 @@ export default function SaleOrdersInvoice() {
       console.error("Error fetching customers:", error);
     }
   };
-  useEffect(() => {
-    fetchContractPersons();
-  }, []);
 
   const fetchContracts = async () => {
     try {
-      const res = await getAllSalesContracts();
-      console.log("Fetched All Sales Contracts:", res);
-      setContractOptions(res || []);
+      const res = await getSalesValidContractGroups();
+      const filtered = res.filter((item) => ["Approved"].includes(item.status));
+      console.log("Fetched All Sales Contracts:", filtered);
+      setContractOptions(filtered || []);
     } catch (err) {
       console.error("Failed to fetch all sales contracts:", err);
     }
   };
 
-  useEffect(() => {
-    fetchContracts();
-  }, []);
+  const handleExport = () => {
+    if (!data || data.length === 0) {
+      message.warning("No data available to export");
+      return;
+    }
 
-  // filtering keys (customerName rather than customer)
-  const filteredData = data.filter((d) =>
-    ["companyName", "customerName", "status"].some((k) =>
-      (d[k] || "").toString().toLowerCase().includes(searchText.toLowerCase()),
-    ),
-  );
+    const exportData = [];
 
+    data.forEach((order) => {
+      (order.contracts || []).forEach((contract) => {
+        (contract.items || []).forEach((item) => {
+          exportData.push({
+            "Order Number": order.orderNumber,
+            "Order Date": order.orderDate
+              ? dayjs(order.orderDate).format("YYYY-MM-DD")
+              : "",
+
+            "Customer Name": order.customerName || "",
+            Status: order.status || "",
+            "Bill Mode": order.bill_mode || "",
+
+            "Contract No": contract.contractNo || "",
+
+            "Item Name": item.item || "",
+            "Item Code": item.itemCode || "",
+            "HSN Code": item.hsnCode || "",
+            UOM: item.uom || "",
+
+            Quantity: item.qty || 0,
+            "Free Quantity": item.freeQty || 0,
+            "Total Quantity": item.totalQty || 0,
+
+            Rate: item.rate || 0,
+
+            Amount: item.amount || 0,
+            "Discount %": item.discountPercent || 0,
+            "Discount Amount": item.discountAmt || 0,
+
+            "Taxable Amount": item.totalAmount || 0,
+
+            "SGST %": order.orderTaxAndTotals?.sgstPercent || 0,
+            "CGST %": order.orderTaxAndTotals?.cgstPercent || 0,
+            "IGST %": order.orderTaxAndTotals?.igstPercent || 0,
+
+            "TCS Amount": order.orderTaxAndTotals?.tcsAmt || 0,
+
+            "Gross Amount": order.orderTaxAndTotals?.grossAmountTotal || 0,
+            "Discount Total": order.orderTaxAndTotals?.discountTotal || 0,
+            "Grand Total": order.orderTaxAndTotals?.grandTotal || 0,
+          });
+        });
+      });
+    });
+
+    exportToExcel(exportData, "Sales_Orders_Export");
+    message.success("Excel exported successfully");
+  };
+
+  const handleSearch = (value) => {
+    setSearchText(value);
+
+    if (!value) {
+      fetchSalesOrders();
+      return;
+    }
+
+    const filtered = data.filter((item) =>
+      JSON.stringify(item).toLowerCase().includes(value.toLowerCase()),
+    );
+
+    setData(filtered);
+  };
   /* ---------- utilities: compute item and order totals ---------- */
-  const computeOrderTotalsFromContracts = (contracts = [], orderTax = {}) => {
+  const computeOrderTotalsFromContracts = (contracts = [], allValues) => {
     const allItems = [];
+
     contracts.forEach((c) => {
       (c.items || []).forEach((it) => allItems.push(it));
     });
@@ -249,95 +330,89 @@ export default function SaleOrdersInvoice() {
       (s, it) => s + Number(it.amount || 0),
       0,
     );
+
     const discountTotal = allItems.reduce(
       (s, it) => s + Number(it.discountAmt || 0),
       0,
     );
-    const taxableAmount = grossAmountTotal - discountTotal;
 
-    const sgstPercent = Number(orderTax.sgstPercent || 0);
-    const cgstPercent = Number(orderTax.cgstPercent || 0);
-    const igstPercent = Number(orderTax.igstPercent || 0);
-    const tcsAmt = Number(orderTax.tcsAmt || 0);
+    const taxable = grossAmountTotal - discountTotal;
 
-    const sgst = Math.round((taxableAmount * sgstPercent) / 100);
-    const cgst = Math.round((taxableAmount * cgstPercent) / 100);
-    const igst = Math.round((taxableAmount * igstPercent) / 100);
-    const totalGST = sgst + cgst + igst;
-    const grandTotal = Math.round(taxableAmount + totalGST + tcsAmt);
-
-    const qtyTotal = allItems.reduce((s, it) => s + Number(it.qty || 0), 0);
-    const freeQtyTotal = allItems.reduce(
-      (s, it) => s + Number(it.freeQty || 0),
-      0,
-    );
+    // ✅ ONLY IGST
+    const igst = Number(allValues?.orderTaxAndTotals?.igstPercent || 0);
+    const gstAmount = (taxable * igst) / 100;
 
     return {
       orderTaxAndTotals: {
         grossAmountTotal,
         discountTotal,
-        taxableAmount,
-        sgstPercent,
-        cgstPercent,
-        igstPercent,
-        sgst,
-        cgst,
-        igst,
-        totalGST,
-        tcsAmt,
-        grandTotal,
+        grandTotal: taxable + gstAmount,
       },
-      orderTotals: {
-        qtyTotal,
-        freeQtyTotal,
-        totalQty: qtyTotal + freeQtyTotal,
-      },
-      items: allItems,
     };
   };
 
   /* ---------- when form values change (add/edit) ---------- */
   const onFormValuesChange = (form, allValues) => {
-    // compute per-item fields for any item changed
-    const contracts = (allValues.contracts || []).map((c, ci) => {
-      const items = (c.items || []).map((it, ii) => {
-        const qty = Number(it.qty || 0);
-        const freeQty = Number(it.freeQty || 0);
+    const contracts = (allValues.contracts || []).map((c) => {
+      const items = (c.items || []).map((it) => {
+        const orderQty = Number(it.orderQuantity || 0);
         const rate = Number(it.rate || 0);
         const discountPercent = Number(it.discountPercent || 0);
-        const amount = Math.round(qty * rate);
+
+        if (!orderQty || !rate) {
+          return {
+            ...it,
+            amount: 0,
+            discountAmt: 0,
+            totalAmount: 0,
+          };
+        }
+
+        const amount = Math.round(orderQty * rate);
         const discountAmt = Math.round((amount * discountPercent) / 100);
-        const totalAmount = Math.round(amount - discountAmt);
-        const totalQty = qty + freeQty;
-        const totalGrossWt = Number(it.grossWt || 0);
+        const totalAmount = amount - discountAmt;
+
         return {
           ...it,
           amount,
           discountAmt,
           totalAmount,
-          totalQty,
-          totalGrossWt,
         };
       });
+
       return { ...c, items };
     });
 
-    const { orderTaxAndTotals, orderTotals } = computeOrderTotalsFromContracts(
+    const { orderTaxAndTotals } = computeOrderTotalsFromContracts(
       contracts,
-      allValues.orderTaxAndTotals || {},
+      allValues,
     );
 
-    // set computed fields back into the form
     form.setFieldsValue({
       contracts,
       orderTaxAndTotals,
-      orderTotals,
+    });
+  };
+
+  const handleStatusChange = async (value, form) => {
+    // call API
+    const res = await getTaxByStatus(value); // your API
+
+    form.setFieldsValue({
+      orderTaxAndTotals: {
+        sgstPercent: res.sgst,
+        cgstPercent: res.cgst,
+        igstPercent: res.igst,
+        tcsAmt: res.tcs,
+      },
     });
   };
 
   /* ---------- Add handlers ---------- */
   const openAddModal = () => {
+    setFormMode("add");
     addForm.resetFields();
+
     // initialize with one contract + one item row to help user
     addForm.setFieldsValue({
       contracts: [
@@ -372,9 +447,6 @@ export default function SaleOrdersInvoice() {
     });
     setIsAddModalOpen(true);
   };
-  useEffect(() => {
-    fetchSalesOrders();
-  }, []);
 
   const fetchSalesOrders = async () => {
     try {
@@ -413,39 +485,25 @@ export default function SaleOrdersInvoice() {
         });
 
         const contracts = Object.values(contractsMap);
+        const totals = computeOrderTotalsFromContracts(contracts);
+
+        const orderTaxAndTotals = {
+          ...totals.orderTaxAndTotals,
+          sgstPercent: Number(order.sgst || 0),
+          cgstPercent: Number(order.cgst || 0),
+          igstPercent: Number(order.igst || 0),
+          tcsAmt: Number(order.tcs_amount || 0),
+        };
 
         return {
-          key: order.sales_order_id, // REQUIRED by antd table
-
+          key: order.sales_order_id,
           orderNumber: order.order_number,
           orderDate: order.order_date,
           deliveryDate: order.expected_receiving_date,
-
           customerName: order.customer?.name || "-",
-          customerId: order.customer?.customer_id,
-          customer_id: order.customer?.customer_id,
-          customerEmail: order.customer?.email_id,
-          deliveryAddress: order.customer?.address_line1,
-
           status: order.status,
-          billMode: order.bill_mode,
-          purchaseType: order.purchase_type,
-
-          totalAmount: order.total_amount,
-          grandTotal: order.grand_total,
-
           contracts,
-          orderTaxAndTotals: {
-            sgstPercent: Number(order.sgst || 0),
-            cgstPercent: Number(order.cgst || 0),
-            igstPercent: Number(order.igst || 0),
-            tcsAmt: Number(order.tcs_amount || 0),
-            grandTotal: Number(order.grand_total || 0),
-            grossAmountTotal: Number(order.total_amount || 0),
-          },
-
-          createdAt: order.created_at,
-          companyName: "-",
+          orderTaxAndTotals,
         };
       });
 
@@ -458,16 +516,46 @@ export default function SaleOrdersInvoice() {
 
   const buildSalesOrderPayload = (values) => {
     const { orderTaxAndTotals } = values;
+    console.log("PAYLOAD bill_mode 👉", values.bill_mode);
+    console.log(
+      "DELIVERY DATE DEBUG:",
+      values.deliveryDate,
+      typeof values.deliveryDate,
+    );
+    // Safe date formatter that handles dayjs objects, strings, and null
+    const formatDate = (date) => {
+      if (!date) return null;
+      // Already a dayjs object
+      if (typeof date === "object" && typeof date.format === "function") {
+        return date.isValid() ? date.format("YYYY-MM-DD") : null;
+      }
+      // String or other
+      const d = dayjs(date);
+      return d.isValid() ? d.format("YYYY-MM-DD") : null;
+    };
+    const resolvedDeliveryDate =
+      values.deliveryDate ??
+      values.expected_receiving_date ??
+      values.expectedReceivingDate ??
+      values.delivery_date ??
+      null;
+
+    const resolvedDeliveryAddress =
+      values.deliveryAddress ??
+      values.address_line1 ??
+      values.address1 ??
+      values.address ??
+      "";
 
     return {
-      customer_id: values.customerName || values.customer_id,
-      order_date: values.orderDate
-        ? dayjs(values.orderDate).format("YYYY-MM-DD")
-        : null,
-      expected_receiving_date: values.deliveryDate
-        ? dayjs(values.deliveryDate).format("YYYY-MM-DD")
-        : null,
-      delivery_address: values.deliveryAddress || "",
+      customer_id: values.customer_id,
+      status: values.status,
+      purchase_type: values.purchaseType, // ✅ NEW
+      bill_mode: values.bill_mode,
+      narration: values.narration || "",
+      order_date: formatDate(values.orderDate),
+      expected_receiving_date: formatDate(resolvedDeliveryDate),
+      delivery_address: values.deliveryAddress,
       cash_discount: 0,
       cgst: Number(orderTaxAndTotals?.cgstPercent || 0),
       sgst: Number(orderTaxAndTotals?.sgstPercent || 0),
@@ -499,6 +587,8 @@ export default function SaleOrdersInvoice() {
   };
 
   const handleAddFinish = async (values) => {
+    console.log("ADD bill_mode 👉", values.bill_mode);
+
     try {
       values.contracts.forEach((c, idx) => {
         console.log(`🧾 Contract[${idx}] ID:`, c.contract_id);
@@ -517,6 +607,14 @@ export default function SaleOrdersInvoice() {
 
       setIsAddModalOpen(false);
       addForm.resetFields();
+      fetchSalesOrders();
+
+      // Delete active draft after successful submission
+      if (activeDraftId) {
+        deleteSalesDraft(activeDraftId, "orders");
+        setActiveDraftId(null);
+        loadDraftsList();
+      }
     } catch (error) {
       console.error("❌ Sales Order API Error");
 
@@ -525,7 +623,7 @@ export default function SaleOrdersInvoice() {
         console.error("Status:", error.response.status);
         console.error("Data:", error.response.data);
         console.error("Headers:", error.response.headers);
-
+        console.log("bill_mode value 👉", values.bill_mode);
         message.error(error.response.data?.message || "Server error occurred");
       } else if (error.request) {
         // Request was sent but no response received
@@ -539,26 +637,8 @@ export default function SaleOrdersInvoice() {
     }
   };
 
-  /* ---------- Edit handlers ---------- */
-  // useEffect(() => {
-  //   if (isEditModalOpen && selectedRecord) {
-  //     // prepare values with dayjs dates
-  //     const pre = {
-  //       ...selectedRecord,
-  //       customerName: selectedRecord.customer_id, // Ensure select shows correct value
-  //       orderDate: selectedRecord.orderDate
-  //         ? dayjs(selectedRecord.orderDate)
-  //         : undefined,
-  //       deliveryDate: selectedRecord.deliveryDate
-  //         ? dayjs(selectedRecord.deliveryDate)
-  //         : undefined,
-  //     };
-  //     editForm.setFieldsValue(pre);
-  //   }
-  //   // eslint-disable-next-line react-hooks/exhaustive-deps
-  // }, [isEditModalOpen, selectedRecord]);
-
   const openEdit = async (record) => {
+    setFormMode("edit");
     try {
       const order = await getSalesOrderById(record.key);
 
@@ -618,20 +698,26 @@ export default function SaleOrdersInvoice() {
       const mappedData = {
         key: order.sales_order_id,
         orderNumber: order.order_number,
+        status: order.status,
         orderDate: order.order_date ? dayjs(order.order_date) : undefined,
         deliveryDate: order.expected_receiving_date
           ? dayjs(order.expected_receiving_date)
           : undefined,
 
-        customerName: order.customer?.customer_id, // For Select to show name
-        customerId: order.customer?.customer_id,
         customer_id: order.customer?.customer_id,
         customerEmail: order.customer?.email_id,
-        deliveryAddress: order.customer?.address_line1,
-
-        status: order.status,
-        billMode: order.bill_mode,
+        customerPhone: order.customer?.phone_number,
+        // deliveryAddress:
+        //   order.customer?.address_line1 || order.customer?.address1 || "",
+        deliveryAddress:
+          order.delivery_address ||
+          order.customer?.address_line1 ||
+          order.customer?.address1 ||
+          "",
+        bill_mode: order.bill_mode || "Cash",
         purchaseType: order.purchase_type,
+        // NEW
+        narration: order.narration, // NEW
 
         contracts,
         orderTaxAndTotals: {
@@ -668,6 +754,7 @@ export default function SaleOrdersInvoice() {
   };
 
   const handleEditFinish = async (values) => {
+    console.log("EDIT bill_mode 👉", values.bill_mode);
     try {
       const payload = buildSalesOrderPayload(values);
       console.log("FINAL UPDATE PAYLOAD 🔥", payload);
@@ -686,6 +773,7 @@ export default function SaleOrdersInvoice() {
 
   /* ---------- View ---------- */
   const openView = async (record) => {
+    setFormMode("view");
     try {
       const order = await getSalesOrderById(record.key);
 
@@ -713,8 +801,7 @@ export default function SaleOrdersInvoice() {
           amount: Number(item.total_amount || 0),
           // approximate discount amount if not directly provided
           discountAmt:
-            Number(item.total_amount || 0) -
-            Number(item.line_total || 0),
+            Number(item.total_amount || 0) - Number(item.line_total || 0),
           totalAmount: Number(item.line_total || 0),
           hsnCode: item.hsn_code,
           orderQuantity: Number(item.ordered_qty || 0),
@@ -752,15 +839,22 @@ export default function SaleOrdersInvoice() {
           ? dayjs(order.expected_receiving_date)
           : undefined,
 
-        customerName: order.customer?.name || "-",
+        customerName: order.customer?.name || order.customer_name || "-",
         customerId: order.customer?.customer_id,
         customer_id: order.customer?.customer_id,
         customerEmail: order.customer?.email_id,
-        deliveryAddress: order.customer?.address_line1,
-
+        customerPhone: order.customer?.phone_number,
+        // deliveryAddress:
+        //   order.customer?.address_line1 || order.customer?.address1 || "",
+        deliveryAddress:
+          order.delivery_address ||
+          order.customer?.address_line1 ||
+          order.customer?.address1 ||
+          "",
         status: order.status,
-        billMode: order.bill_mode,
+        bill_mode: order.bill_mode || "Cash",
         purchaseType: order.purchase_type,
+        narration: order.narration, // NEW
 
         contracts,
         orderTaxAndTotals: {
@@ -768,23 +862,17 @@ export default function SaleOrdersInvoice() {
           cgstPercent: Number(order.cgst || 0),
           igstPercent: Number(order.igst || 0),
           tcsAmt: Number(order.tcs_amount || 0),
+
           grandTotal: Number(order.grand_total || 0),
           grossAmountTotal: Number(order.total_amount || 0),
-          // Calculate if missing
+
           discountTotal: (order.items || []).reduce(
             (acc, curr) =>
               acc + (Number(curr.total_amount) - Number(curr.line_total)),
             0,
           ),
-          totalGST:
-            Number(order.grand_total || 0) -
-            Number(order.tcs_amount || 0) -
-            (Number(order.total_amount || 0) -
-              (order.items || []).reduce(
-                (acc, curr) =>
-                  acc + (Number(curr.total_amount) - Number(curr.line_total)),
-                0,
-              )),
+
+          totalGST: Number(order.total_gst_amount || 0),
         },
       };
 
@@ -824,25 +912,13 @@ export default function SaleOrdersInvoice() {
         </span>
       ),
     },
-    // {
-    //   title: <span className="text-amber-700 font-semibold">Company</span>,
-    //   dataIndex: "companyName",
-    //   render: (t) => <span className="text-amber-800">{t}</span>,
-    // },
+
     {
       title: <span className="text-amber-700 font-semibold">Customer</span>,
       dataIndex: "customerName",
       render: (t) => <span className="text-amber-800">{t}</span>,
     },
-    // {
-    //   title: <span className="text-amber-700 font-semibold">Contracts</span>,
-    //   dataIndex: "contracts",
-    //   render: (contracts = []) => (
-    //     <span className="text-amber-800">
-    //       {(contracts || []).map((c) => c.contractNo).join(", ")}
-    //     </span>
-    //   ),
-    // },
+
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "status",
@@ -873,10 +949,12 @@ export default function SaleOrdersInvoice() {
             className="cursor-pointer! text-blue-500!"
             onClick={() => openView(record)}
           />
-          <EditOutlined
-            className="cursor-pointer! text-red-500!"
-            onClick={() => openEdit(record)}
-          />
+          {record.status !== "Approved" && (
+            <EditOutlined
+              className="cursor-pointer! text-red-500!"
+              onClick={() => openEdit(record)}
+            />
+          )}
         </div>
       ),
     },
@@ -934,7 +1012,7 @@ export default function SaleOrdersInvoice() {
               >
                 <div className="flex justify-between items-center mb-3">
                   <Form.Item
-                    label="Contract ID"
+                    label={<span className="text-amber-700">Contract Id</span>}
                     name={[cf.name, "contract_id"]}
                   >
                     <Select
@@ -943,32 +1021,38 @@ export default function SaleOrdersInvoice() {
                       onChange={async (contractId) => {
                         let items = [];
 
-                        // Try to find items locally first
                         const selectedContract = contractOptions.find(
                           (c) => c.sale_contract_id === contractId,
                         );
-                        console.log("Selected Contract:", selectedContract);
 
                         if (
                           selectedContract &&
-                          selectedContract.items &&
-                          selectedContract.items.length > 0
+                          selectedContract.items?.length > 0
                         ) {
                           items = selectedContract.items;
                         } else {
-                          // Fallback to API
                           items = await salesContractItems(contractId);
                         }
 
-                        console.log("Contract Items for Dropdown:", items);
+                        // ✅ SET TAX VALUES FROM CONTRACT (NO CALCULATION)
+                        if (selectedContract) {
+                          form.setFieldsValue({
+                            orderTaxAndTotals: {
+                              sgstPercent: Number(selectedContract.sgst || 0),
+                              cgstPercent: Number(selectedContract.cgst || 0),
+                              igstPercent: Number(selectedContract.igst || 0),
+                              tcsAmt: Number(selectedContract.tcs_amount || 0),
+                            },
+                          });
+                        }
 
-                        // Update options for this specific contract row (using stable key)
+                        // update items dropdown
                         setContractItemsMap((prev) => ({
                           ...prev,
                           [cf.key]: items,
                         }));
 
-                        // Reset items to a single empty row to allow user to select
+                        // reset contract row items
                         const contracts = form.getFieldValue("contracts") || [];
                         contracts[ci] = {
                           ...(contracts[ci] || {}),
@@ -982,8 +1066,6 @@ export default function SaleOrdersInvoice() {
                               qty: 0,
                               freeQty: 0,
                               totalQty: 0,
-                              grossWt: 0,
-                              totalGrossWt: 0,
                               rate: 0,
                               amount: 0,
                               discountPercent: 0,
@@ -994,7 +1076,6 @@ export default function SaleOrdersInvoice() {
                         };
 
                         form.setFieldsValue({ contracts });
-                        onFormValuesChange(form, form.getFieldsValue());
                       }}
                     >
                       {contractOptions.map((c) => (
@@ -1031,7 +1112,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={8}>
                               <Form.Item
                                 name={[itf.name, "item"]}
-                                label="Item"
+                                label={
+                                  <span className="text-amber-700">Item</span>
+                                }
                                 rules={[{ required: true }]}
                               >
                                 <Select
@@ -1067,16 +1150,12 @@ export default function SaleOrdersInvoice() {
                                         (sel.product && sel.product.product_id),
                                       hsnCode: sel.hsn_code,
                                       uom: sel.uom?.unit_name || sel.uom,
-                                      qty: Number(
-                                        sel.net_qty || sel.qty || 0,
-                                      ),
+                                      qty: Number(sel.net_qty || sel.qty || 0),
                                       freeQty: Number(
                                         sel.free_qty || sel.free_qty || 0,
                                       ),
                                       totalQty: Number(
-                                        sel.gross_qty ||
-                                        sel.total_qty ||
-                                        0,
+                                        sel.gross_qty || sel.total_qty || 0,
                                       ),
                                       rate: Number(sel.mrp || sel.rate || 0),
                                       discountPercent: Number(
@@ -1086,9 +1165,7 @@ export default function SaleOrdersInvoice() {
                                         sel.discount_amount || 0,
                                       ),
                                       totalAmount: Number(
-                                        sel.line_total ||
-                                        sel.total_amount ||
-                                        0,
+                                        sel.line_total || sel.total_amount || 0,
                                       ),
                                     };
 
@@ -1100,28 +1177,28 @@ export default function SaleOrdersInvoice() {
                                     );
                                   }}
                                 >
-                                  {(
-                                    contractItemsMap[cf.key] || []
-                                  ).map((it) => (
-                                    <Select.Option
-                                      key={
-                                        it.product_id ||
-                                        it.item_code ||
-                                        (it.product && it.product.product_id)
-                                      }
-                                      value={
-                                        it.product_name ||
-                                        it.item_name ||
-                                        (it.product && it.product.product_name)
-                                      }
-                                    >
-                                      {
-                                        it.product_name ||
-                                        it.item_name ||
-                                        (it.product && it.product.product_name)
-                                      }
-                                    </Select.Option>
-                                  ))}
+                                  {(contractItemsMap[cf.key] || []).map(
+                                    (it) => (
+                                      <Select.Option
+                                        key={
+                                          it.product_id ||
+                                          it.item_code ||
+                                          (it.product && it.product.product_id)
+                                        }
+                                        value={
+                                          it.product_name ||
+                                          it.item_name ||
+                                          (it.product &&
+                                            it.product.product_name)
+                                        }
+                                      >
+                                        {it.product_name ||
+                                          it.item_name ||
+                                          (it.product &&
+                                            it.product.product_name)}
+                                      </Select.Option>
+                                    ),
+                                  )}
                                 </Select>
                               </Form.Item>
                             </Col>
@@ -1130,7 +1207,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={4}>
                               <Form.Item
                                 name={[itf.name, "hsnCode"]}
-                                label="Code"
+                                label={
+                                  <span className="text-amber-700">Code</span>
+                                }
                               >
                                 <Input disabled />
                               </Form.Item>
@@ -1138,7 +1217,12 @@ export default function SaleOrdersInvoice() {
 
                             {/* UOM */}
                             <Col span={4}>
-                              <Form.Item name={[itf.name, "uom"]} label="UOM">
+                              <Form.Item
+                                name={[itf.name, "uom"]}
+                                label={
+                                  <span className="text-amber-700">UOM</span>
+                                }
+                              >
                                 <Input disabled />
                               </Form.Item>
                             </Col>
@@ -1147,7 +1231,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "qty"]}
-                                label="Qty"
+                                label={
+                                  <span className="text-amber-700">Qty</span>
+                                }
                                 rules={[{ required: true }]}
                               >
                                 <InputNumber
@@ -1168,7 +1254,11 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "freeQty"]}
-                                label="Free"
+                                label={
+                                  <span className="text-amber-700">
+                                    Free Qty
+                                  </span>
+                                }
                               >
                                 <InputNumber
                                   min={0}
@@ -1188,7 +1278,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={4}>
                               <Form.Item
                                 name={[itf.name, "rate"]}
-                                label="Rate"
+                                label={
+                                  <span className="text-amber-700">Rate</span>
+                                }
                                 rules={[{ required: true }]}
                               >
                                 <InputNumber
@@ -1209,7 +1301,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "discountPercent"]}
-                                label="Disc %"
+                                label={
+                                  <span className="text-amber-700">Disc %</span>
+                                }
                               >
                                 <InputNumber
                                   min={0}
@@ -1230,7 +1324,9 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "amount"]}
-                                label="Amount"
+                                label={
+                                  <span className="text-amber-700">Amount</span>
+                                }
                               >
                                 <InputNumber className="w-full" disabled />
                               </Form.Item>
@@ -1240,7 +1336,11 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "discountAmt"]}
-                                label="Disc Amt"
+                                label={
+                                  <span className="text-amber-700">
+                                    Disc Amt
+                                  </span>
+                                }
                               >
                                 <InputNumber className="w-full" disabled />
                               </Form.Item>
@@ -1250,17 +1350,11 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "totalAmount"]}
-                                label="Total Amount"
-                              >
-                                <InputNumber className="w-full" disabled />
-                              </Form.Item>
-                            </Col>
-
-                            {/* TOTAL QTY */}
-                            <Col span={3}>
-                              <Form.Item
-                                name={[itf.name, "totalQty"]}
-                                label="Total Qty"
+                                label={
+                                  <span className="text-amber-700">
+                                    Total Amount
+                                  </span>
+                                }
                               >
                                 <InputNumber className="w-full" disabled />
                               </Form.Item>
@@ -1269,10 +1363,64 @@ export default function SaleOrdersInvoice() {
                             <Col span={3}>
                               <Form.Item
                                 name={[itf.name, "orderQuantity"]}
-                                label="Order Qty"
+                                label={
+                                  <span className="text-amber-700">
+                                    Order Qty
+                                  </span>
+                                }
+                                validateTrigger="onChange" // ✅ IMPORTANT
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Please enter order quantity",
+                                  },
+                                  {
+                                    validator: (_, value) => {
+                                      const qty = form.getFieldValue([
+                                        "contracts",
+                                        ci,
+                                        "items",
+                                        itf.name,
+                                        "qty",
+                                      ]);
+
+                                      // ❌ don't show error initially
+                                      if (
+                                        value === undefined ||
+                                        value === null
+                                      ) {
+                                        return Promise.resolve();
+                                      }
+
+                                      if (isNaN(value)) {
+                                        return Promise.reject(
+                                          new Error("Enter a valid number"),
+                                        );
+                                      }
+
+                                      if (value <= 0) {
+                                        return Promise.reject(
+                                          new Error(
+                                            "Order quantity must be greater than zero",
+                                          ),
+                                        );
+                                      }
+
+                                      if (qty && value > qty) {
+                                        return Promise.reject(
+                                          new Error(
+                                            "Order quantity cannot be greater than available quantity",
+                                          ),
+                                        );
+                                      }
+
+                                      return Promise.resolve();
+                                    },
+                                  },
+                                ]}
                               >
-                                <InputNumber
-                                  min={0}
+                                <Input
+                                  min={1}
                                   className="w-full"
                                   disabled={disabled}
                                   onChange={() =>
@@ -1284,35 +1432,6 @@ export default function SaleOrdersInvoice() {
                                 />
                               </Form.Item>
                             </Col>
-                            {/* GROSS WT */}
-                            {/* <Col span={3}>
-                              <Form.Item
-                                name={[itf.name, "grossWt"]}
-                                label="Gross Wt"
-                              >
-                                <InputNumber
-                                  className="w-full"
-                                  onChange={() =>
-                                    onFormValuesChange(
-                                      form,
-                                      form.getFieldsValue(),
-                                    )
-                                  }
-                                />
-                              </Form.Item>
-                            </Col> */}
-
-                            {/* TOTAL GROSS WT */}
-                            {/* <Col span={3}>
-                              <Form.Item
-                                name={[itf.name, "totalGrossWt"]}
-                                label="Total Gross Wt"
-                              >
-                                <InputNumber className="w-full" disabled />
-                              </Form.Item>
-                            </Col> */}
-
-                            {/* DELETE BUTTON */}
                           </Row>
                           {!disabled && (
                             <Button
@@ -1320,7 +1439,6 @@ export default function SaleOrdersInvoice() {
                               icon={<DeleteOutlined />}
                               onClick={() => {
                                 removeItem(itf.name);
-                                onFormValuesChange(form, form.getFieldsValue());
                               }}
                             />
                           )}
@@ -1337,7 +1455,7 @@ export default function SaleOrdersInvoice() {
                               lineKey: Date.now(),
                               item: undefined,
                               itemCode: undefined,
-                              uom: salesOrderJSON.uomOptions[0],
+                              uom: undefined,
                               qty: 0,
                               freeQty: 0,
                               totalQty: 0,
@@ -1371,52 +1489,17 @@ export default function SaleOrdersInvoice() {
       <h6 className="text-amber-500">Header</h6>
       <Row gutter={16}>
         <Col span={6}>
-          <Form.Item label="Customer Name" name="customerName">
-            <Select
-              placeholder="Select Customer"
-              onChange={async (customerId) => {
-                const customer = contractPersonOptions.find(
-                  (c) => c.customer_id === customerId,
-                );
-
-                if (customer) {
-                  console.log("Selected User for Autofill:", customer);
-                  form.setFieldsValue({
-                    customerName: customer.name,
-                    customerEmail:
-                      customer.email_address || customer.email || "",
-                    customerMobile:
-                      customer.mobile_number || customer.mobile || "",
-                  });
-                }
-
-                // fetch contracts for this customer
-                // const contracts = await getContractDetailsbyPerson(customerId);
-                // setContractOptions(contracts);
-
-                // reset downstream data
-                setContractItems([]);
-                form.setFieldsValue({ contract_id: undefined });
-              }}
-              disabled={disabled}
-            >
-              {contractPersonOptions.map((c) => (
-                <Select.Option key={c.customer_id} value={c.customer_id}>
-                  {c.name}
-                </Select.Option>
-              ))}
-            </Select>
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
           <Form.Item
             label={<span className="text-amber-700">Order Date</span>}
             name="orderDate"
             rules={[{ required: true }]}
             initialValue={dayjs()}
           >
-            <DatePicker className="w-full" disabled={disabled} />
+            <DatePicker
+              className="w-full"
+              disabled
+              disabledDate={createFinancialYearDisabledDate(selectedFY)}
+            />
           </Form.Item>
         </Col>
 
@@ -1425,28 +1508,81 @@ export default function SaleOrdersInvoice() {
             label={<span className="text-amber-700">Delivery Date</span>}
             name="deliveryDate"
           >
-            <DatePicker className="w-full" disabled={disabled} />
+            <DatePicker
+              className="w-full"
+              disabledDate={createFinancialYearDisabledDate(selectedFY)}
+              disabled={disabled}
+              value={form.getFieldValue("deliveryDate")}
+              onChange={(date) => {
+                form.setFieldValue("deliveryDate", date || null);
+              }}
+            />{" "}
+          </Form.Item>
+        </Col>
+        <Col span={6}>
+          <Form.Item
+            label={<span className="text-amber-700">Customer</span>}
+            name="customer_id"
+            rules={[{ required: true, message: "Please select customer" }]}
+          >
+            <Select
+              placeholder="Select Customer"
+              showSearch
+              disabled={disabled}
+              optionFilterProp="label"
+              onChange={(value) => {
+                const selectedCustomer = contractPersonOptions.find(
+                  (c) => c.customer_id === value,
+                );
+
+                if (selectedCustomer) {
+                  form.setFieldsValue({
+                    customer_id: selectedCustomer.customer_id,
+
+                    // ✅ correct fields from your API
+                    customerEmail: selectedCustomer.email_address,
+                    customerPhone:
+                      selectedCustomer.phone_number ||
+                      selectedCustomer.mobile_number,
+
+                    deliveryAddress:
+                      selectedCustomer.address_line1 ||
+                      selectedCustomer.address1 ||
+                      selectedCustomer.address ||
+                      "",
+                  });
+                }
+              }}
+            >
+              {contractPersonOptions.map((c) => (
+                <Select.Option
+                  key={c.customer_id}
+                  value={c.customer_id} // ✅ correct ID
+                  label={c.customer_name}
+                >
+                  {c.customer_name}
+                </Select.Option>
+              ))}
+            </Select>
           </Form.Item>
         </Col>
 
-        {/* <Col span={6}>
-          <Form.Item
-            label={<span className="text-amber-700">Company</span>}
-            name="companyName"
-            rules={[{ required: true }]}
-          >
-            <Input placeholder="Company" disabled={disabled} />
-          </Form.Item>
-        </Col> */}
         <Col span={6}>
           <Form.Item
             label={<span className="text-amber-700">Customer Email</span>}
             name="customerEmail"
           >
-            <Input placeholder="Email" disabled={disabled} />
+            <Input placeholder="Email" disabled />
           </Form.Item>
         </Col>
-
+        <Col span={6}>
+          <Form.Item
+            label={<span className="text-amber-700">Customer Phone</span>}
+            name="customerPhone"
+          >
+            <Input placeholder="Phone Number" disabled />
+          </Form.Item>
+        </Col>
         <Col span={6}>
           <Form.Item
             label={<span className="text-amber-700">Delivery Address</span>}
@@ -1456,27 +1592,61 @@ export default function SaleOrdersInvoice() {
           </Form.Item>
         </Col>
 
-        {/* <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Depo Name</span>} name="depoName">
-            <Select placeholder="Depo" disabled={disabled}>
-              {salesOrderJSON.depoOptions.map((d) => <Select.Option key={d} value={d}>{d}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col> */}
-
-        {/* <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Broker Name</span>} name="brokerName">
-            <Select placeholder="Broker" disabled={disabled}>
-              {salesOrderJSON.brokerOptions.map((b) => <Select.Option key={b} value={b}>{b}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col> */}
         <Col span={6}>
           <Form.Item
-            label={<span className="text-amber-700">Status</span>}
-            name="status"
+            label={<span className="text-amber-700">Purchase Type</span>}
+            name="purchaseType"
+            rules={[{ required: true, message: "Select Purchase Type" }]}
           >
-            <Select placeholder="pending" disabled={disabled}></Select>
+            <Select disabled={disabled}>
+              <Select.Option value="Transit">Transit</Select.Option>
+              <Select.Option value="Interstate">Interstate</Select.Option>
+              <Select.Option value="Local">Local</Select.Option>
+            </Select>
+          </Form.Item>
+        </Col>
+
+        <Col span={6}>
+          <Form.Item
+            label={<span className="text-amber-700">Bill Mode</span>}
+            name="bill_mode"
+            rules={[{ required: true }]}
+          >
+            <Select disabled={disabled}>
+              <Select.Option value="Cash">Cash</Select.Option>
+              <Select.Option value="Credit">Credit</Select.Option>
+              <Select.Option value="Online">Online</Select.Option>
+            </Select>
+          </Form.Item>
+        </Col>
+
+        <Col span={12}>
+          <Form.Item
+            label={<span className="text-amber-700">Narration</span>}
+            name="narration"
+          >
+            <Input.TextArea
+              rows={2}
+              placeholder="Enter narration"
+              disabled={disabled}
+            />
+          </Form.Item>
+        </Col>
+
+        <Col span={6}>
+          <Form.Item
+            name="status"
+            label={<span className="text-amber-700">Status</span>}
+            rules={[{ required: true, message: "Select Status" }]}
+          >
+            <Select
+              disabled={disabled}
+              onChange={(val) => handleStatusChange(val, form)}
+            >
+              <Select.Option value="Approved">Approved</Select.Option>
+              <Select.Option value="Pending">Pending</Select.Option>
+              <Select.Option value="Rejected">Rejected</Select.Option>
+            </Select>
           </Form.Item>
         </Col>
       </Row>
@@ -1493,16 +1663,18 @@ export default function SaleOrdersInvoice() {
       <Row gutter={16}>
         <Col span={6}>
           <Form.Item
+            label={<span className="text-amber-700">GST %</span>}
+            name={["orderTaxAndTotals", "igstPercent"]}
+          >
+            <InputNumber min={0} max={100} className="w-full" disabled />
+          </Form.Item>
+        </Col>
+        <Col span={6}>
+          <Form.Item
             label={<span className="text-amber-700">SGST %</span>}
             name={["orderTaxAndTotals", "sgstPercent"]}
           >
-            <InputNumber
-              min={0}
-              max={100}
-              className="w-full"
-              disabled={disabled}
-              onChange={() => onFormValuesChange(form, form.getFieldsValue())}
-            />
+            <InputNumber min={0} max={100} className="w-full" disabled />
           </Form.Item>
         </Col>
         <Col span={6}>
@@ -1510,40 +1682,16 @@ export default function SaleOrdersInvoice() {
             label={<span className="text-amber-700">CGST %</span>}
             name={["orderTaxAndTotals", "cgstPercent"]}
           >
-            <InputNumber
-              min={0}
-              max={100}
-              className="w-full"
-              disabled={disabled}
-              onChange={() => onFormValuesChange(form, form.getFieldsValue())}
-            />
+            <InputNumber min={0} max={100} className="w-full" disabled />
           </Form.Item>
         </Col>
-        <Col span={6}>
-          <Form.Item
-            label={<span className="text-amber-700">IGST %</span>}
-            name={["orderTaxAndTotals", "igstPercent"]}
-          >
-            <InputNumber
-              min={0}
-              max={100}
-              className="w-full"
-              disabled={disabled}
-              onChange={() => onFormValuesChange(form, form.getFieldsValue())}
-            />
-          </Form.Item>
-        </Col>
+
         <Col span={6}>
           <Form.Item
             label={<span className="text-amber-700">TCS Amt (₹)</span>}
             name={["orderTaxAndTotals", "tcsAmt"]}
           >
-            <InputNumber
-              min={0}
-              className="w-full"
-              disabled={disabled}
-              onChange={() => onFormValuesChange(form, form.getFieldsValue())}
-            />
+            <InputNumber min={0} className="w-full" disabled />
           </Form.Item>
         </Col>
 
@@ -1567,15 +1715,6 @@ export default function SaleOrdersInvoice() {
 
         <Col span={6}>
           <Form.Item
-            label={<span className="text-amber-700">Total GST (₹)</span>}
-            name={["orderTaxAndTotals", "totalGST"]}
-          >
-            <InputNumber className="w-full" disabled />
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
-          <Form.Item
             label={<span className="text-amber-700">Grand Total (₹)</span>}
             name={["orderTaxAndTotals", "grandTotal"]}
           >
@@ -1585,62 +1724,6 @@ export default function SaleOrdersInvoice() {
       </Row>
 
       <Divider />
-
-      {/* <h6 className="text-amber-500">Transport & Status</h6>
-      <Row gutter={16}>
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Transporter</span>} name="transporter">
-            <Select disabled={disabled}>
-              {salesOrderJSON.transporterOptions.map((t) => <Select.Option key={t} value={t}>{t}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col>
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Vehicle No</span>} name="vehicleNo">
-            <Input disabled={disabled} />
-          </Form.Item>
-        </Col>
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Driver Name</span>} name="driverName">
-            <Input disabled={disabled} />
-          </Form.Item>
-        </Col>
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Phone No</span>} name="phoneNo">
-            <Input disabled={disabled} />
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Route</span>} name="route">
-            <Select disabled={disabled}>
-              {salesOrderJSON.routeOptions.map((r) => <Select.Option key={r} value={r}>{r}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Bill Type</span>} name="billType">
-            <Select disabled={disabled}>
-              {salesOrderJSON.billTypeOptions.map((b) => <Select.Option key={b} value={b}>{b}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Waybill No</span>} name="waybillNo">
-            <Input disabled={disabled} />
-          </Form.Item>
-        </Col>
-
-        <Col span={6}>
-          <Form.Item label={<span className="text-amber-700">Status</span>} name="status">
-            <Select disabled={disabled}>
-              {salesOrderJSON.statusOptions.map((s) => <Select.Option key={s} value={s}>{s}</Select.Option>)}
-            </Select>
-          </Form.Item>
-        </Col>
-      </Row> */}
     </>
   );
 
@@ -1654,11 +1737,14 @@ export default function SaleOrdersInvoice() {
             placeholder="Search..."
             className="w-64! border-amber-300! focus:border-amber-500!"
             value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
+            onChange={(e) => handleSearch(e.target.value)}
           />
           <Button
             icon={<FilterOutlined />}
-            onClick={() => setSearchText("")}
+            onClick={() => {
+              setSearchText("");
+              fetchSalesOrders(); // ✅ reload original data
+            }}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
             Reset
@@ -1668,6 +1754,7 @@ export default function SaleOrdersInvoice() {
         <div className="flex gap-2">
           <Button
             icon={<DownloadOutlined />}
+            onClick={handleExport}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
             Export
@@ -1683,16 +1770,18 @@ export default function SaleOrdersInvoice() {
         </div>
       </div>
 
+      <div className="">
+        <DraftTable />
+      </div>
+
       <div className="border border-amber-300 rounded-lg p-4 shadow-md">
         <h2 className="text-lg font-semibold text-amber-700 mb-0">
-          Sales Order & Invoice Records
+          Sales Order Records
         </h2>
-        <p className="text-amber-600 mb-3">
-          Manage your sales Order & Invoice data
-        </p>
+        <p className="text-amber-600 mb-3">Manage your sales Order</p>
         <Table
           columns={columns}
-          dataSource={filteredData}
+          dataSource={data}
           pagination={false}
           scroll={{ y: 300 }}
           rowKey="key"
@@ -1702,9 +1791,21 @@ export default function SaleOrdersInvoice() {
       {/* Add Modal */}
       <Modal
         title={
-          <span className="text-amber-700 text-2xl font-semibold">
-            Add New Sales Order & Invoice
-          </span>
+          <div className="flex justify-between items-center">
+            <span className="text-amber-700 text-2xl font-semibold">
+              Add New Sales Order{" "}
+              {activeDraftId && (
+                <span className="text-sm text-blue-500">(Draft)</span>
+              )}
+            </span>
+            <Button
+              size="small"
+              onClick={() => handleManualSave(addForm)}
+              className="bg-green-500 hover:bg-green-600 text-white"
+            >
+              Save Draft
+            </Button>
+          </div>
         }
         open={isAddModalOpen}
         onCancel={() => {
@@ -1718,8 +1819,8 @@ export default function SaleOrdersInvoice() {
           layout="vertical"
           form={addForm}
           onFinish={handleAddFinish}
-          onValuesChange={() =>
-            onFormValuesChange(addForm, addForm.getFieldsValue())
+          onValuesChange={(changedValues, allValues) =>
+            handleFormValuesChange(changedValues, allValues, addForm)
           }
         >
           {renderFormFields(addForm)}
@@ -1748,7 +1849,7 @@ export default function SaleOrdersInvoice() {
       <Modal
         title={
           <span className="text-amber-700 text-2xl font-semibold">
-            Edit Sales Order & Invoice
+            Edit Sales Order
           </span>
         }
         open={isEditModalOpen}
@@ -1764,9 +1865,11 @@ export default function SaleOrdersInvoice() {
           layout="vertical"
           form={editForm}
           onFinish={handleEditFinish}
-          onValuesChange={() =>
-            onFormValuesChange(editForm, editForm.getFieldsValue())
-          }
+          onValuesChange={(_, allValues) => {
+            if (formMode === "edit") {
+              onFormValuesChange(editForm, allValues);
+            }
+          }}
         >
           {renderFormFields(editForm)}
           <div className="flex justify-end gap-2 mt-4">
@@ -1776,13 +1879,14 @@ export default function SaleOrdersInvoice() {
                 editForm.resetFields();
                 setSelectedRecord(null);
               }}
+              className="border-amber-500! text-amber-700! "
             >
               Cancel
             </Button>
             <Button
               type="primary"
               htmlType="submit"
-              className="bg-amber-500 hover:bg-amber-600 border-none"
+              className="bg-amber-500! hover:bg-amber-600! border-none!"
             >
               Update
             </Button>
@@ -1794,7 +1898,7 @@ export default function SaleOrdersInvoice() {
       <Modal
         title={
           <span className="text-amber-700 text-2xl font-semibold">
-            View Sales Order & Invoice
+            View Sales Order
           </span>
         }
         open={isViewModalOpen}

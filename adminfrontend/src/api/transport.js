@@ -74,3 +74,21 @@ export const updateTransport = async (id, formData) => {
 
   return res.data;
 };
+
+// api for sending the credential through mail
+
+export const sendTransportCredential =   async (payload) =>{
+  const res = await api.post('/credentials/send-credentials/',payload)
+  return res;
+}
+
+
+// delte transport  
+export const deleteTransport = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(
+    `/transport/transporters/${id}/`,
+    { params: { organisation: currentOrgId } }
+  );
+  return res.data;
+}

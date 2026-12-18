@@ -72,6 +72,22 @@ export const positiveNumberInputProps = {
 };
 
 /**
+ * Formatter for money / rate inputs that keeps trailing zeros (120.90, not 120.9).
+ * positiveNumberInputProps' own formatter returns the raw value and so cancels the input's `precision`;
+ * use this one after the spread: `<InputNumber {...positiveNumberInputProps} precision={2} formatter={fixedDecimalsFormatter(2)} />`.
+ * While the user is typing the text is left alone (so "12." can be typed); it is padded on blur / load.
+ */
+export const fixedDecimalsFormatter =
+  (decimals = 2) =>
+  (value, info) => {
+    if (info?.userTyping || value === undefined || value === null || value === "") {
+      return value;
+    }
+    const num = Number(value);
+    return Number.isFinite(num) ? num.toFixed(decimals) : value;
+  };
+
+/**
  * Props for number input WITHOUT the onKeyDown handler
  * Use this when you need to add custom onKeyDown logic
  */

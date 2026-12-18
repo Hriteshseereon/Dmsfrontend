@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef, useCallback } from "react";
 import {
   Table,
   Button,
@@ -11,6 +11,9 @@ import {
   Select,
   message,
   Upload,
+  Tag,
+  Typography,
+  Popconfirm,
 } from "antd";
 import {
   PlusOutlined,
@@ -19,8 +22,12 @@ import {
   SearchOutlined,
   ReloadOutlined,
   MinusCircleOutlined,
+  UploadOutlined,
+  FileTextOutlined,
+  ClockCircleOutlined,
+  DeleteOutlined,
+  SaveOutlined,
 } from "@ant-design/icons";
-import { API_BASE_URL } from "@/utils/config";
 
 // import { getBrokers, addBroker, updateBroker, getBrokerDetails } from "../../../../../../../api/broker";
 import {
@@ -30,7 +37,25 @@ import {
   updateBrokerById,
   getAllVendor,
   getproductbyVendor,
+  sendBrokerPassword,
+  deleteBrokerById,
 } from "@/api/broker";
+import {
+  getCountryOptions,
+  getStateOptions,
+  getDistrictOptions,
+  getCityOptions,
+  getCountryIsoByName,
+  getStateIsoByName,
+} from "../../../../../../../utils/locationHelper";
+import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
+import dayjs from "dayjs";
+import relativeTime from "dayjs/plugin/relativeTime";
+import { API_BASE_URL } from "@/utils/config";
+
+dayjs.extend(relativeTime);
+const { Text } = Typography;
 
 export const phoneValidator = (_, value) => {
   if (!value) return Promise.resolve(); // allow empty if not required
@@ -79,6 +104,7 @@ const fileFromUrl = (url) => {
   ];
 };
 
+const { Password } = Input;
 /** Build FormData exactly like VendorTab:
  *  - one `data` key containing a JSON string of all non-file fields
  *  - separate keys for each file
@@ -87,6 +113,10 @@ const buildFormData = (values) => {
   const fd = new FormData();
 
   fd.append("name", values.brokerName || "");
+  // fd.append("temporary_city", values.businessName || "");
+  fd.append("password", values.password || "");
+  fd.append("username", values.businessName || "");
+  fd.append("email", values.email);
   fd.append("phone_number", values.phoneNo || "");
   fd.append("alternate_phone", values.altPhoneNo || "");
   fd.append("whatsapp_number", values.whatsappNo || "");
@@ -99,13 +129,14 @@ const buildFormData = (values) => {
   fd.append("aadhar_number", values.aadharNo || "");
 
   fd.append("permanent_address_line1", values.permanent_address || "");
+  fd.append("country", values.country || ""); // ADD
   fd.append("permanent_city", values.permanent_city || "");
   fd.append("permanent_district", values.permanent_district || "");
   fd.append("permanent_state", values.permanent_state || "");
   fd.append("permanent_pin", values.permanent_pin || "");
 
   fd.append("temporary_address_line1", values.current_address || "");
-  fd.append("temporary_city", values.current_city || "");
+  // fd.append("temporary_city", values.current_city || "");
   fd.append("temporary_district", values.current_district || "");
   fd.append("temporary_state", values.current_state || "");
   fd.append("temporary_pin", values.current_pin || "");
@@ -147,11 +178,33 @@ export default function BrokerTab() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
   const [vendors, setVendors] = useState([]);
   const [productsMap, setProductsMap] = useState({});
+  const [selCountryIso, setSelCountryIso] = useState(null);
+  const [selStateName, setSelStateName] = useState(null);
+  const [selStateIso, setSelStateIso] = useState(null);
   const [form] = Form.useForm();
 
+  const [selDistrict, setSelDistrict] = useState(null);
+  // check draft
+
+  // Auto-save handler
+
+  // Manual save handler
+
+  // Close modal from draft table
+
+  const generatePassword = (length = 10) => {
+    const chars =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@#$!";
+    let password = "";
+    for (let i = 0; i < length; i++) {
+      password += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return password;
+  };
   /* ================= FETCH ================= */
   const fetchBrokers = async () => {
     try {
@@ -175,7 +228,89 @@ export default function BrokerTab() {
     fetchBrokers();
     fetchVendors();
   }, []);
+  // handl country state district and cities
+  const handleCountryChange = (isoCode, option) => {
+    setSelCountryIso(isoCode);
+    setSelStateName(null);
+    setSelStateIso(null);
 
+    form.setFieldsValue({
+      country: option.label,
+      permanent_state: undefined,
+      permanent_district: undefined,
+      permanent_city: undefined,
+    });
+  };
+
+  // error apper in the field
+  const FIELD_LABELS = {
+    brokerName: "Broker Name",
+    phoneNo: "Phone Number",
+    email: "Primary Email",
+    country: "Country",
+    permanent_state: "State",
+    permanent_district: "District",
+    permanent_city: "City",
+  };
+
+  const getFailedFields = (errorFields) =>
+    errorFields
+      .map(({ name }) => {
+        const key = Array.isArray(name) ? name.join(" → ") : name;
+        return FIELD_LABELS[key] || key;
+      })
+      .filter(Boolean);
+
+  const handleFinishFailed = ({ errorFields }) => {
+    if (errorFields.length > 0) {
+      form.scrollToField(errorFields[0].name, {
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+
+    const labels = getFailedFields(errorFields);
+    if (!labels.length) return;
+
+    Modal.error({
+      title: "Please fill in the required fields",
+      content: (
+        <ul style={{ margin: "8px 0 0", paddingLeft: 20 }}>
+          {labels.map((label) => (
+            <li key={label} style={{ marginBottom: 4 }}>
+              {label}
+            </li>
+          ))}
+        </ul>
+      ),
+      okText: "Got it",
+      okButtonProps: { className: "bg-amber-500! border-none!" },
+    });
+  };
+  const handleStateChange = (isoCode, option) => {
+    setSelStateName(option.label);
+    setSelStateIso(isoCode);
+
+    form.setFieldsValue({
+      permanent_state: option.label,
+      permanent_district: undefined,
+      permanent_city: undefined,
+    });
+  };
+
+  const handleDistrictChange = (value) => {
+    setSelDistrict(value);
+    form.setFieldsValue({ permanent_city: undefined });
+  };
+  // password send button handler
+  const handleSendPassword = async (record) => {
+    try {
+      await sendBrokerPassword(record.id);
+      message.success(`Password sent to ${record.primary_email}`);
+    } catch (err) {
+      message.error("Failed to send password email");
+    }
+  };
   const handleVendorChange = async (vendorId) => {
     try {
       if (productsMap[vendorId]) return; // already loaded
@@ -200,7 +335,7 @@ export default function BrokerTab() {
     email: d.primary_email,
     secondaryEmail: d.secondary_email,
     status: d.is_active ? "Active" : "Inactive",
-
+    country: d.country || "India",
     permanent_address: d.permanent_address_line1,
     permanent_city: d.permanent_city,
     permanent_district: d.permanent_district,
@@ -217,7 +352,7 @@ export default function BrokerTab() {
     aadharNo: d.aadhar_number,
     bankDetails: d.bank_details,
     gstin: d.gstin,
-
+    businessName: d.username,
     panDoc: fileFromUrl(d.pan_document),
     aadharDoc: fileFromUrl(d.aadhar_document),
     gstinDoc: fileFromUrl(d.gstin_document),
@@ -232,6 +367,17 @@ export default function BrokerTab() {
     })),
   });
 
+  //   delete handler
+  const handleDeleteBroker = async (broker_id) => {
+    try {
+      await deleteBrokerById(broker_id);
+      message.success("Broker deleted");
+      fetchBrokers();
+    } catch {
+      message.error("Failed to delete broker");
+      alert(`Broker is linked with other model Status: ${status}`);
+    }
+  };
   const openBroker = async (record, view = false) => {
     try {
       const details = await getBrokerById(record.id);
@@ -240,13 +386,32 @@ export default function BrokerTab() {
         await handleVendorChange(c.vendor);
       }
       form.setFieldsValue(mapDetailsToForm(details));
+      const countryName = details.country || "India";
+      const countryIso = getCountryIsoByName(countryName);
+      const stateIso = getStateIsoByName(countryIso, details.permanent_state);
+
+      setSelCountryIso(countryIso);
+      setSelStateName(details.permanent_state);
+      setSelStateIso(stateIso);
       setSelected(details);
       setViewMode(view);
+
       setOpen(true);
     } catch {
       message.error("Failed to load broker details");
     }
   };
+
+  const closeModal = () => {
+    setOpen(false);
+    form.resetFields();
+    setSelected(null);
+    setViewMode(false);
+  };
+
+  useEffect(() => {
+    // Auto-save is now handled by handleFormValuesChange
+  }, [open, selected, viewMode]);
 
   /* ================= SAVE ================= */
   const handleSubmit = async (values) => {
@@ -269,7 +434,24 @@ export default function BrokerTab() {
       message.error("Save failed");
     }
   };
+  const getFilteredData = () => {
+    if (!search) return data;
 
+    const value = search.toLowerCase();
+
+    return data.filter((item) => {
+      return Object.values(item).some((val) => {
+        if (!val) return false;
+
+        // convert everything safely to string
+        return JSON.stringify(val).toLowerCase().includes(value);
+      });
+    });
+  };
+
+  const handleReset = () => {
+    setSearch("");
+  };
   /* ================= TABLE ================= */
   const columns = [
     {
@@ -294,11 +476,7 @@ export default function BrokerTab() {
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
-      render: (_, record) => (
-        <span className="text-amber-800">
-          {record.is_active ? "Active" : "Inactive"}
-        </span>
-      ),
+      render: (_, record) => <ApprovalStatusTag record={record} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
@@ -312,14 +490,35 @@ export default function BrokerTab() {
             className="text-blue-500! cursor-pointer! text-base! hover:text-blue-600!"
             onClick={() => openBroker(record, false)}
           />
+          <Popconfirm
+            title="Are you sure to delete this broker?"
+            onConfirm={() => handleDeleteBroker(record.id)}
+            okText="Yes"
+            cancelText="No"
+            okButtonProps={{ danger: true }}
+          >
+            <DeleteOutlined className="text-gray-500! cursor-pointer! text-base! hover:text-gray-700!" />
+          </Popconfirm>
         </div>
+      ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Password</span>,
+      render: (_, record) => (
+        <Button
+          size="small"
+          type="primary"
+          className="bg-amber-500! border-none! hover:bg-amber-600!"
+          onClick={() => handleSendPassword(record)}
+        >
+          Send
+        </Button>
       ),
     },
   ];
 
-  const filteredData = data.filter((b) =>
-    b.name?.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filteredData = getFilteredData();
+  // draft table
 
   /* ================= UI ================= */
   return (
@@ -337,10 +536,7 @@ export default function BrokerTab() {
           />
           <Button
             icon={<ReloadOutlined />}
-            onClick={() => {
-              setSearch("");
-              fetchBrokers();
-            }}
+            onClick={handleReset}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
             Reset
@@ -354,7 +550,17 @@ export default function BrokerTab() {
           onClick={() => {
             setSelected(null);
             setViewMode(false);
+
             form.resetFields();
+            const autoPassword = generatePassword();
+            const countryIso = getCountryIsoByName("India");
+
+            setSelCountryIso(countryIso);
+            form.setFieldsValue({
+              password: autoPassword,
+              country: "India",
+              status: isAdmin ? "Active" : "Inactive", // non-admin records start Inactive
+            });
             setOpen(true);
           }}
         >
@@ -384,14 +590,19 @@ export default function BrokerTab() {
         open={open}
         footer={null}
         width={1200}
-        onCancel={() => {
-          setOpen(false);
-          form.resetFields();
-        }}
+        onCancel={closeModal}
         title={
-          <span className="text-amber-700 font-semibold text-lg">
-            {viewMode ? "View Broker" : selected ? "Edit Broker" : "Add Broker"}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-amber-700 font-semibold text-lg">
+              {viewMode
+                ? "View Broker"
+                : selected
+                  ? "Edit Broker"
+                  : "Add Broker"}
+            </span>
+
+            {/* Draft indicator — shown only for new-broker forms */}
+          </div>
         }
         styles={{
           body: { maxHeight: "75vh", overflowY: "auto", paddingRight: 8 },
@@ -402,6 +613,7 @@ export default function BrokerTab() {
           layout="vertical"
           onFinish={handleSubmit}
           initialValues={{ status: "Active" }}
+          onFinishFailed={handleFinishFailed}
         >
           {/* ================= Broker Details ================= */}
           <Card className="mb-4 border border-amber-200 rounded-lg">
@@ -409,6 +621,16 @@ export default function BrokerTab() {
               Broker Details
             </h3>
             <Row gutter={24}>
+              <Col span={4}>
+                <Form.Item label="Broker Bussiness Name" name="businessName">
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="Enter business name"
+                  />
+                </Form.Item>
+              </Col>
+
               <Col span={6}>
                 <Form.Item
                   label="Broker Name"
@@ -479,7 +701,10 @@ export default function BrokerTab() {
                 <Form.Item
                   label="Primary Email"
                   name="email"
-                  rules={[{ required: true }]}
+                  rules={[
+                    { required: true },
+                    { type: "email", message: "Enter a valid email" },
+                  ]}
                 >
                   <Input
                     className={inputClass}
@@ -489,7 +714,21 @@ export default function BrokerTab() {
                 </Form.Item>
               </Col>
               <Col span={6}>
-                <Form.Item label="Secondary Email" name="secondaryEmail">
+                <Form.Item label="Password" name="password">
+                  <Password
+                    className={inputClass}
+                    disabled={viewMode || selected}
+                    placeholder="Auto generated password"
+                    visibilityToggle
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item
+                  label="Secondary Email"
+                  name="secondaryEmail"
+                  rules={[{ type: "email", message: "Enter a valid email" }]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -498,10 +737,14 @@ export default function BrokerTab() {
                 </Form.Item>
               </Col>
               <Col span={4}>
-                <Form.Item label="Status" name="status">
+                <Form.Item
+                  label="Status"
+                  name="status"
+                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
+                >
                   <Select
                     className={selectClass}
-                    disabled={viewMode}
+                    disabled={viewMode || !isAdmin}
                     placeholder="Select status"
                   >
                     <Option value="Active">Active</Option>
@@ -518,12 +761,9 @@ export default function BrokerTab() {
               Address Details
             </h3>
 
-            <h4 className="text-amber-600 font-medium mb-2">
-              Permanent Address
-            </h4>
             <Row gutter={24}>
-              <Col span={8}>
-                <Form.Item label="Address" name="permanent_address">
+              <Col span={6}>
+                <Form.Item label="Address1" name="permanent_address">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -531,35 +771,98 @@ export default function BrokerTab() {
                   />
                 </Form.Item>
               </Col>
-              <Col span={4}>
-                <Form.Item label="City" name="permanent_city">
+              <Col span={6}>
+                <Form.Item label="Address2" name="current_address">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
-                    placeholder="Enter city"
+                    placeholder="Enter current address"
                   />
                 </Form.Item>
               </Col>
               <Col span={4}>
-                <Form.Item label="District" name="permanent_district">
-                  <Input
-                    className={inputClass}
+                <Form.Item
+                  label="Country"
+                  name="country"
+                  rules={[{ required: true, message: "Select country" }]}
+                >
+                  <Select
+                    className={selectClass}
                     disabled={viewMode}
-                    placeholder="Enter district"
+                    options={getCountryOptions()}
+                    onChange={handleCountryChange}
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select Country"
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  label="State"
+                  name="permanent_state"
+                  rules={[{ required: true, message: "Select state" }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selCountryIso}
+                    options={getStateOptions(selCountryIso)}
+                    onChange={handleStateChange}
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select State"
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  label="District"
+                  name="permanent_district"
+                  rules={[{ required: true, message: "Select district" }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selStateName}
+                    options={getDistrictOptions(selStateName)}
+                    onChange={handleDistrictChange}
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select District"
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  label="City"
+                  name="permanent_city"
+                  rules={[{ required: true, message: "Select city" }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selDistrict}
+                    placeholder={
+                      selDistrict ? "Select city" : "Select district first"
+                    }
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCityOptions(selStateName, selDistrict)}
                   />
                 </Form.Item>
               </Col>
               <Col span={4}>
-                <Form.Item label="State" name="permanent_state">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter state"
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={4}>
-                <Form.Item label="Pin Code" name="permanent_pin">
+                <Form.Item
+                  label="Pin Code"
+                  name="permanent_pin"
+                  rules={[
+                    {
+                      pattern: /^[0-9]{6}$/,
+                      message: "Only numbers are allowed",
+                    },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -569,7 +872,7 @@ export default function BrokerTab() {
               </Col>
             </Row>
 
-            <h4 className="text-amber-600 font-medium mt-4 mb-2">
+            {/* <h4 className="text-amber-600 font-medium mt-4 mb-2">
               Current Address
             </h4>
             <Row gutter={24}>
@@ -618,13 +921,13 @@ export default function BrokerTab() {
                   />
                 </Form.Item>
               </Col>
-            </Row>
+            </Row> */}
           </Card>
 
           {/* ================= Documents & KYC ================= */}
           <Card className="mb-4 border border-amber-200 rounded-lg">
             <h3 className="text-lg font-semibold text-amber-700 mb-3">
-              Documents & KYC
+              Legal Deyails
             </h3>
             <Row gutter={24}>
               {/* PAN */}
@@ -637,7 +940,7 @@ export default function BrokerTab() {
                   />
                 </Form.Item>
               </Col>
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item
                   label="PAN Document"
                   name="panDoc"
@@ -647,6 +950,7 @@ export default function BrokerTab() {
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
+                    style={{ width: "100%" }}
                     listType="picture"
                     onPreview={(file) =>
                       window.open(
@@ -654,14 +958,29 @@ export default function BrokerTab() {
                       )
                     }
                   >
-                    <Button disabled={viewMode}>Select File</Button>
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
                   </Upload>
                 </Form.Item>
               </Col>
 
               {/* Aadhar */}
               <Col span={4}>
-                <Form.Item label="Aadhar Number" name="aadharNo">
+                <Form.Item
+                  label="Aadhar Number"
+                  name="aadharNo"
+                  rules={[
+                    {
+                      pattern: /^[0-9]{12}$/,
+                      message: "Enter a valid 12-digit Aadhaar number",
+                    },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -669,7 +988,7 @@ export default function BrokerTab() {
                   />
                 </Form.Item>
               </Col>
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item
                   label="Aadhar Document"
                   name="aadharDoc"
@@ -680,19 +999,26 @@ export default function BrokerTab() {
                     beforeUpload={() => false}
                     maxCount={1}
                     listType="picture"
+                    style={{ width: "100%" }}
                     onPreview={(file) =>
                       window.open(
                         file.url || URL.createObjectURL(file.originFileObj),
                       )
                     }
                   >
-                    <Button disabled={viewMode}>Select File</Button>
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
                   </Upload>
                 </Form.Item>
               </Col>
 
               {/* Bank Details */}
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item label="Bank AC number" name="bankDetails">
                   <Input
                     className={inputClass}
@@ -703,7 +1029,7 @@ export default function BrokerTab() {
               </Col>
 
               {/* Passport Photo */}
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item
                   label="Passport Photo"
                   name="passportPhoto"
@@ -713,6 +1039,7 @@ export default function BrokerTab() {
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
+                    style={{ width: "100%" }}
                     listType="picture"
                     onPreview={(file) =>
                       window.open(
@@ -720,7 +1047,13 @@ export default function BrokerTab() {
                       )
                     }
                   >
-                    <Button disabled={viewMode}>Select File</Button>
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
                   </Upload>
                 </Form.Item>
               </Col>
@@ -735,7 +1068,7 @@ export default function BrokerTab() {
                   />
                 </Form.Item>
               </Col>
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item
                   label="GSTIN Document"
                   name="gstinDoc"
@@ -745,6 +1078,7 @@ export default function BrokerTab() {
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
+                    style={{ width: "100%" }}
                     listType="picture"
                     onPreview={(file) =>
                       window.open(
@@ -752,7 +1086,13 @@ export default function BrokerTab() {
                       )
                     }
                   >
-                    <Button disabled={viewMode}>Select File</Button>
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
                   </Upload>
                 </Form.Item>
               </Col>
@@ -790,7 +1130,7 @@ export default function BrokerTab() {
                         <Col span={6}>
                           <Form.Item
                             {...restField}
-                            label="Vendor"
+                            label="Supplier"
                             name={[name, "vendor"]}
                             rules={[
                               {
@@ -909,7 +1249,7 @@ export default function BrokerTab() {
                             <Input
                               className={inputClass}
                               disabled={viewMode}
-                              placeholder="Enter amount"
+                              placeholder="100.00"
                             />
                           </Form.Item>
                         </Col>
@@ -936,18 +1276,11 @@ export default function BrokerTab() {
           {/* ===== FOOTER ACTIONS ===== */}
           {!viewMode && (
             <div className="flex justify-end gap-2 pt-2">
-              <Button
-                onClick={() => {
-                  setOpen(false);
-                  form.resetFields();
-                }}
-              >
-                Cancel
-              </Button>
+              <Button onClick={closeModal}>Cancel</Button>
               <Button
                 htmlType="submit"
                 type="primary"
-                className="bg-amber-500 border-none"
+                className="bg-amber-500! border-none!"
               >
                 {selected ? "Update" : "Save"}
               </Button>

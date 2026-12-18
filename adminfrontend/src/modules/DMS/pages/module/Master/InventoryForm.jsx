@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Table,
   Button,
@@ -10,6 +10,10 @@ import {
   Row,
   Col,
   Card,
+  Tag,
+  Tooltip,
+  message,
+  Popconfirm,
 } from "antd";
 import {
   SearchOutlined,
@@ -17,6 +21,11 @@ import {
   EyeOutlined,
   EditOutlined,
   FilterOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+  FileTextOutlined,
+  ClockCircleOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 // import {
 //   getAllVendor,
@@ -33,7 +42,22 @@ import {
   addInventory,
   getInventoryById,
   updateInventory,
+  getAllVendor,
+  getCompanyGroups,
+  getProductsByCompany,
+  deleteInventory,
 } from "../../../../../api/masterinventory";
+import {
+  createInventoryDraft,
+  saveInventoryDraft,
+  loadInventoryDraft,
+  deleteInventoryDraft,
+  deserialiseInventoryDraft,
+  getAllInventoryDrafts,
+} from "../../../../../utils/inventoryDraftUtils";
+import dayjs from "dayjs";
+import relativeTime from "dayjs/plugin/relativeTime";
+dayjs.extend(relativeTime);
 
 const { Option } = Select;
 
@@ -50,6 +74,12 @@ export default function InventoryForm() {
   const [vendorList, setVendorList] = useState([]);
   const [productList, setProductList] = useState([]);
 
+  // Draft state
+  const [activeDraftId, setActiveDraftId] = useState(null);
+  const [draftSavedAt, setDraftSavedAt] = useState(null);
+  const [draftTableKey, setDraftTableKey] = useState(0);
+  const autosaveTimer = useRef(null);
+
   useEffect(() => {
     fetchVendors();
     fetchInventory();
@@ -61,7 +91,7 @@ export default function InventoryForm() {
       const res = await getAllInventory();
       const formattedData = (res || []).map((item) => ({
         key: item.id,
-        vendorName: item.vendor_name,
+        vendorName: item.company_group_name,
         productName: item.product_name,
         productType: item.product_type,
         totalStock: item.current_stock,
@@ -76,7 +106,7 @@ export default function InventoryForm() {
 
   const fetchVendors = async () => {
     try {
-      const res = await getAllVendor();
+      const res = await getCompanyGroups();
       setVendorList(res);
     } catch (error) {
       console.log(error);
@@ -93,7 +123,7 @@ export default function InventoryForm() {
       mrp: null,
       totalStock: null,
     });
-    const res = await getproductbyVendor(vendorId);
+    const res = await getProductsByCompany(vendorId);
     setProductList(res?.products || []);
   };
 
@@ -103,7 +133,7 @@ export default function InventoryForm() {
       form.setFieldsValue({
         productGroup: selectedProduct.product_group_name,
         productType: selectedProduct.product_type,
-        hsnCode: selectedProduct.hsn_code_value,
+        hsnCode: selectedProduct.hsn_code,
         totalStock: selectedProduct.current_stock,
         mrp: selectedProduct.mrp,
       });
@@ -113,7 +143,7 @@ export default function InventoryForm() {
   const handleAdd = async (values) => {
     try {
       const payload = {
-        vendor: values.vendor,
+        company_group: values.vendor,
         product: values.product,
         product_group_name: values.productGroup,
         product_type: values.productType,
@@ -128,6 +158,11 @@ export default function InventoryForm() {
       setAddOpen(false);
       addForm.resetFields();
       fetchInventory();
+
+      // Delete draft on successful save
+      if (activeDraftId) {
+        discardActiveDraft();
+      }
     } catch (error) {
       console.log(error);
     }
@@ -160,8 +195,12 @@ export default function InventoryForm() {
       const res = await getInventoryById(id);
       setSelectedRow(res);
 
+      // 🔥 Load product list first
+      const productRes = await getproductbyVendor(res.company_group);
+      setProductList(productRes?.products || []);
+
       viewForm.setFieldsValue({
-        vendor: res.vendor,
+        vendor: res.company_group,
         product: res.product,
         productGroup: res.product_group_name,
         productType: res.product_type,
@@ -176,15 +215,27 @@ export default function InventoryForm() {
       console.log(error);
     }
   };
+
+  // handle delete inventory
+  const handleDeleteClick = async (id) => {
+    try {
+      await deleteInventory(id);
+      message.success("Inventory deleted successfully");
+      fetchInventory();
+    } catch (error) {
+      console.log(error);
+      alert("Failed to delete inventory");
+    }
+  };
   const handleEditClick = async (id) => {
     try {
       const res = await getInventoryById(id);
       setSelectedRow(res);
-      const productRes = await getproductbyVendor(res.vendor);
+      const productRes = await getproductbyVendor(res.company_group);
       const products = productRes?.products || [];
       setProductList(products);
       editForm.setFieldsValue({
-        vendor: res.vendor,
+        vendor: res.company_group,
         product: res.product, // This ID must exist in the products array
         productGroup: res.product_group_name,
         productType: res.product_type,
@@ -200,14 +251,104 @@ export default function InventoryForm() {
     }
   };
 
-  /* ---------------- TABLE ---------------- */
-  const filteredData = data.filter((item) =>
-    item?.vendorName?.toLowerCase()?.includes(searchText.toLowerCase()),
+  const getFilteredData = () => {
+    if (!searchText) return data;
+
+    const value = searchText.toLowerCase();
+
+    return data.filter((item) => {
+      return Object.values(item).some((val) => {
+        if (!val) return false;
+        return JSON.stringify(val).toLowerCase().includes(value);
+      });
+    });
+  };
+
+  const handleReset = () => {
+    setSearchText("");
+  };
+
+  // ================= DRAFT FUNCTIONALITY =================
+  const handleFormValuesChange = useCallback(
+    (changedValues, allValues) => {
+      if (addOpen) {
+        if (autosaveTimer.current) clearTimeout(autosaveTimer.current);
+
+        autosaveTimer.current = setTimeout(() => {
+          const meta = {
+            vendorName: vendorList.find((v) => v.id === allValues.vendor)?.name,
+            productName: productList.find((p) => p.id === allValues.product)
+              ?.name,
+            productType: allValues.productType,
+          };
+
+          setActiveDraftId((prevId) => {
+            const id = prevId || createInventoryDraft(allValues, meta);
+            saveInventoryDraft(id, allValues, meta);
+            setDraftSavedAt(new Date());
+            setDraftTableKey((k) => k + 1);
+            return id;
+          });
+        }, 1500);
+      }
+    },
+    [addOpen, vendorList, productList],
   );
+
+  const handleManualSave = () => {
+    if (!addOpen) return;
+
+    const values = addForm.getFieldsValue(true);
+    const meta = {
+      vendorName: vendorList.find((v) => v.id === values.vendor)?.name,
+      productName: productList.find((p) => p.id === values.product)?.name,
+      productType: values.productType,
+    };
+
+    setActiveDraftId((prevId) => {
+      const id = prevId || createInventoryDraft(values, meta);
+      saveInventoryDraft(id, values, meta);
+      setDraftSavedAt(new Date());
+      setDraftTableKey((k) => k + 1);
+      message.success("Draft saved");
+      return id;
+    });
+  };
+
+  const handleContinueDraft = (draftId) => {
+    const draft = loadInventoryDraft(draftId);
+    if (!draft) {
+      message.error("Draft not found");
+      return;
+    }
+
+    const restored = deserialiseInventoryDraft(draft.values);
+    addForm.setFieldsValue(restored);
+    setActiveDraftId(draftId);
+    setDraftSavedAt(new Date(draft.savedAt));
+
+    // Load products for the vendor
+    if (restored.vendor) {
+      handleVendorChange(restored.vendor, addForm);
+    }
+
+    setAddOpen(true);
+  };
+
+  const discardActiveDraft = () => {
+    if (activeDraftId) {
+      deleteInventoryDraft(activeDraftId);
+      setActiveDraftId(null);
+      setDraftSavedAt(null);
+      setDraftTableKey((k) => k + 1);
+    }
+  };
+
+  const filteredData = getFilteredData();
 
   const columns = [
     {
-      title: <span className="text-amber-700 font-semibold">Vendor Name</span>,
+      title: <span className="text-amber-700 font-semibold">Company Name</span>,
       dataIndex: "vendorName",
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
@@ -244,10 +385,132 @@ export default function InventoryForm() {
             className="cursor-pointer! text-blue-500! hover:text-blue-600!"
             onClick={() => handleEditClick(record.key)}
           />
+          <Popconfirm
+            title="Are you sure to delete this inventory?"
+            onConfirm={() => handleDeleteClick(record.key)}
+            okText="Yes"
+            cancelText="No"
+          >
+            <DeleteOutlined className="cursor-pointer! text-gray-500! hover:text-gray-700!" />
+          </Popconfirm>
         </div>
       ),
     },
   ];
+
+  // Draft Table Component
+  function InventoryDraftTable({ refreshKey, onContinue, onDelete }) {
+    const [drafts, setDrafts] = useState([]);
+
+    useEffect(() => {
+      setDrafts(getAllInventoryDrafts());
+    }, [refreshKey]);
+
+    if (!drafts.length) return null;
+
+    const handleDelete = (id) => {
+      deleteInventoryDraft(id);
+      onDelete?.();
+      setDrafts(getAllInventoryDrafts());
+    };
+
+    const columns = [
+      {
+        title: (
+          <span className="text-amber-700 font-semibold text-xs">
+            Vendor Name
+          </span>
+        ),
+        dataIndex: "vendorName",
+        render: (t) => <span className="text-amber-800 font-medium">{t}</span>,
+      },
+      {
+        title: (
+          <span className="text-amber-700 font-semibold text-xs">
+            Product Name
+          </span>
+        ),
+        dataIndex: "productName",
+        render: (t) => <span className="text-amber-700 text-sm">{t}</span>,
+      },
+      {
+        title: (
+          <span className="text-amber-700 font-semibold text-xs">
+            Product Type
+          </span>
+        ),
+        dataIndex: "productType",
+        render: (t) => <span className="text-amber-700 text-sm">{t}</span>,
+      },
+      {
+        title: (
+          <span className="text-amber-700 font-semibold text-xs">
+            Last Saved
+          </span>
+        ),
+        dataIndex: "savedAt",
+        render: (v) => (
+          <Tag
+            icon={<ClockCircleOutlined />}
+            color="gold"
+            className="text-xs font-normal"
+          >
+            {v ? dayjs(v).fromNow() : "Not saved"}
+          </Tag>
+        ),
+      },
+      {
+        title: (
+          <span className="text-amber-700 font-semibold text-xs">Actions</span>
+        ),
+        render: (_, record) => (
+          <div className="flex gap-2">
+            <Button
+              size="small"
+              type="primary"
+              icon={<EditOutlined />}
+              className="bg-amber-500! hover:bg-amber-600! border-none! text-xs!"
+              onClick={() => onContinue(record.id)}
+            >
+              Continue
+            </Button>
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              className="text-xs!"
+              onClick={() => handleDelete(record.id)}
+            >
+              Delete
+            </Button>
+          </div>
+        ),
+      },
+    ];
+
+    return (
+      <div className="border border-amber-200 rounded-lg p-4 bg-white shadow-sm mb-4">
+        <div className="flex items-center gap-2 mb-2">
+          <FileTextOutlined className="text-amber-500 text-lg" />
+          <h2 className="text-base font-semibold text-amber-700 m-0">
+            Saved Drafts
+          </h2>
+          <Tag color="gold" className="ml-1">
+            {drafts.length}
+          </Tag>
+        </div>
+        <Table
+          columns={columns}
+          dataSource={drafts}
+          rowKey="id"
+          size="small"
+          bordered
+          pagination={false}
+          rowClassName="hover:bg-amber-50"
+        />
+      </div>
+    );
+  }
 
   /* ---------------- COMMON FORM FIELDS ---------------- */
   const InventoryFields = ({
@@ -259,7 +522,7 @@ export default function InventoryForm() {
     <Row gutter={16}>
       <Col span={6}>
         <Form.Item
-          label="Vendor Name"
+          label="Company Name"
           name="vendor"
           rules={[{ required: !disabled }]}
         >
@@ -377,19 +640,20 @@ export default function InventoryForm() {
     <div>
       {/* ---------------- HEADER ---------------- */}
       <div className="flex justify-between items-center mb-2">
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center">
           <Input
-            prefix={<SearchOutlined className="text-amber-500!" />}
-            placeholder="Search..."
-            className="w-64! border-amber-400!"
+            prefix={<SearchOutlined className="text-amber-500" />}
+            placeholder="Search inventory..."
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
+            className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           />
           <Button
-            icon={<FilterOutlined className="text-amber-800!" />}
-            className="border-amber-400!"
+            icon={<ReloadOutlined />}
+            onClick={handleReset}
+            className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
-            <span className="text-amber-800!">Reset</span>
+            Reset
           </Button>
         </div>
 
@@ -403,6 +667,13 @@ export default function InventoryForm() {
         </Button>
       </div>
 
+      {/* Draft Table */}
+      <InventoryDraftTable
+        refreshKey={draftTableKey}
+        onContinue={handleContinueDraft}
+        onDelete={() => setDraftTableKey((k) => k + 1)}
+      />
+
       {/* ---------------- TABLE ---------------- */}
       <div className="border border-amber-300 rounded-lg p-4 bg-white shadow-md">
         <Table columns={columns} dataSource={filteredData} rowKey="key" />
@@ -411,16 +682,53 @@ export default function InventoryForm() {
       {/* ---------------- ADD MODAL ---------------- */}
       <Modal
         title={
-          <span className="text-amber-700 text-xl font-semibold">
-            Add Inventory
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-amber-700 text-xl font-semibold">
+              Add Inventory
+            </span>
+
+            {/* Draft indicator */}
+            <div className="flex items-center gap-2 ml-2">
+              {activeDraftId ? (
+                <Tag
+                  color="gold"
+                  icon={<SaveOutlined />}
+                  className="cursor-default select-none"
+                >
+                  Draft saved
+                </Tag>
+              ) : (
+                <Tag
+                  color="default"
+                  className="cursor-default select-none text-xs"
+                >
+                  Not saved yet
+                </Tag>
+              )}
+
+              {/* Manual save button */}
+              <Button
+                size="small"
+                icon={<SaveOutlined />}
+                className="border-amber-400! text-amber-700! hover:bg-amber-100! text-xs!"
+                onClick={handleManualSave}
+              >
+                Save Draft
+              </Button>
+            </div>
+          </div>
         }
         open={addOpen}
         onCancel={() => setAddOpen(false)}
         footer={null}
         width={1000}
       >
-        <Form form={addForm} layout="vertical" onFinish={handleAdd}>
+        <Form
+          form={addForm}
+          layout="vertical"
+          onFinish={handleAdd}
+          onValuesChange={handleFormValuesChange}
+        >
           <Card bordered className="border-amber-300">
             <h6 className="text-amber-500 mb-3">Inventory Details</h6>
             <InventoryFields form={addForm} />
@@ -472,7 +780,7 @@ export default function InventoryForm() {
         <Form form={editForm} layout="vertical" onFinish={handleEdit}>
           <Card bordered className="border-amber-300">
             <h6 className="text-amber-500 mb-3">Inventory Details</h6>
-            <InventoryFields form={editForm} disableVendor disableProduct />
+            <InventoryFields form={editForm} />
           </Card>
           <div className="flex justify-end gap-2 mt-4">
             <Button onClick={() => setEditOpen(false)}>Cancel</Button>

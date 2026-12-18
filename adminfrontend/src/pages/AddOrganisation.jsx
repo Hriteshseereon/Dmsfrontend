@@ -28,13 +28,54 @@ import {
   ArrowRightOutlined,
   CheckOutlined,
 } from "@ant-design/icons";
+import {
+  getCountryOptions,
+  getStateOptions,
+  getStateNameOptions,
+  getCitiesForState,
+  getCityOptions,
+  getCountryIsoByName,
+  getStateIsoByName,
+} from "../utils/locationHelper.js";
 import LocationPicker from "../modules/DMS/helpers/LocationPicker.jsx";
 import { useCreateOrganization } from "../queries/useCreateOrganization.js";
 import { useNavigate, useParams } from "react-router-dom";
 import { useGetOrganization } from "../queries/useGetOrganization.js";
 import { useUpdateOrganization } from "../queries/useUpdateOrganization.js";
 import dayjs from "dayjs";
+import customParseFormat from "dayjs/plugin/customParseFormat";
+dayjs.extend(customParseFormat);
 import { useFormStore } from "../store/formStore.js";
+
+export const parseDateSafely = (val) => {
+  if (!val) return null;
+  if (dayjs.isDayjs(val)) return val.isValid() ? val : null;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const formats = [
+      "YYYY-MM-DD",
+      "DD-MM-YYYY",
+      "YYYY/MM/DD",
+      "DD/MM/YYYY",
+      "YYYY-MM-DDTHH:mm:ss",
+      "YYYY-MM-DDTHH:mm:ss.SSSZ",
+    ];
+    for (const fmt of formats) {
+      const parsed = dayjs(trimmed, fmt, true);
+      if (parsed.isValid()) return parsed;
+    }
+    const fallback = dayjs(trimmed);
+    if (fallback.isValid()) return fallback;
+  }
+  const fallback = dayjs(val);
+  return fallback.isValid() ? fallback : null;
+};
+
+export const formatDateForPayload = (val) => {
+  const parsed = parseDateSafely(val);
+  return parsed && parsed.isValid() ? parsed.format("YYYY-MM-DD") : null;
+};
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -118,12 +159,48 @@ export default function AddOrganisation() {
   const [orgType, setOrgType] = useState("");
   const [hasBranch, setHasBranch] = useState(false);
   const [submitError, setSubmitError] = useState(null);
+  // location add
+  const [selCountryIso, setSelCountryIso] = useState(null);
+  const [selStateIso, setSelStateIso] = useState(null);
+  const [selStateName, setSelStateName] = useState(null);
   const rule = ORG_RULES[orgType];
   const normFile = (e) => (Array.isArray(e) ? e : e?.fileList);
   const navigate = useNavigate();
 
   const { createForm, values, loadValues, setValues, reset } = useFormStore();
 
+  // function handle the country sate
+  const handleCountryChange = (isoCode, option, fieldPath) => {
+    setSelCountryIso(isoCode);
+    setSelStateIso(null);
+    setSelStateName(null);
+
+    form.setFieldValue(fieldPath, {
+      ...form.getFieldValue(fieldPath),
+      country: option.label,
+      state: undefined,
+      city: undefined,
+    });
+  };
+
+  const handleStateChange = (isoCode, option, fieldPath) => {
+    setSelStateIso(isoCode);
+    setSelStateName(option.label);
+
+    form.setFieldValue(fieldPath, {
+      ...form.getFieldValue(fieldPath),
+      state: option.label,
+      city: undefined,
+    });
+  };
+  useEffect(() => {
+    const iso = getCountryIsoByName("India");
+    setSelCountryIso(iso);
+
+    form.setFieldsValue({
+      organisationAddress: { country: "India" },
+    });
+  }, []);
   // validation for mobile number: starts with 6-9 and has total 10 digits
   const handleTenDigitNumber = (fieldPath) => (e) => {
     const value = e.target.value.replace(/\D/g, "").slice(0, 15);
@@ -137,7 +214,7 @@ export default function AddOrganisation() {
     if (cloned.partners) {
       cloned.partners = cloned.partners.map((p) => ({
         ...p,
-        dob: p?.dob ? dayjs(p.dob) : null,
+        dob: parseDateSafely(p?.dob),
       }));
     }
 
@@ -148,8 +225,8 @@ export default function AddOrganisation() {
 
         if (Array.isArray(validity)) {
           cloned.legalDetails[key].validity = [
-            validity[0] ? dayjs(validity[0]) : null,
-            validity[1] ? dayjs(validity[1]) : null,
+            parseDateSafely(validity[0]),
+            parseDateSafely(validity[1]),
           ];
         }
       });
@@ -160,7 +237,7 @@ export default function AddOrganisation() {
       cloned.customLegalDocs = cloned.customLegalDocs.map((doc) => ({
         ...doc,
         validity: doc.validity
-          ? [dayjs(doc.validity[0]), dayjs(doc.validity[1])]
+          ? [parseDateSafely(doc.validity[0]), parseDateSafely(doc.validity[1])]
           : undefined,
       }));
     }
@@ -381,6 +458,7 @@ export default function AddOrganisation() {
         address2: hqAddress?.address_line_2,
         city: hqAddress?.city,
         state: hqAddress?.state,
+        country: hqAddress?.country || "India",
         pin: hqAddress?.pin_code,
       },
 
@@ -422,7 +500,7 @@ export default function AddOrganisation() {
           photo: createExistingFile(p.photo),
 
           gender: p.gender,
-          dob: p.date_of_birth ? dayjs(p.date_of_birth) : null,
+          dob: parseDateSafely(p.date_of_birth),
           percentage: p.percentage_of_interest
             ? Number(p.percentage_of_interest)
             : null,
@@ -452,6 +530,7 @@ export default function AddOrganisation() {
           currentAddress: {
             address1: p.current_address_line_1,
             address2: p.current_address_line_2,
+            country: p.current_country || "India",
             city: p.current_city,
             state: p.current_state,
             pin: p.current_pin_code,
@@ -460,6 +539,7 @@ export default function AddOrganisation() {
           permanentAddress: {
             address1: p.permanent_address_line_1,
             address2: p.permanent_address_line_2,
+            country: p.permanent_country || "India",
             city: p.permanent_city,
             state: p.permanent_state,
             pin: p.permanent_pin_code,
@@ -511,6 +591,7 @@ export default function AddOrganisation() {
         city: b.address?.city,
         gstin: b.gstin,
         state: b.address?.state,
+        country: b.address?.country || "India",
         pinNo: b.address?.pin_code,
         address1: b.address?.address_line_1,
         address2: b.address?.address_line_2,
@@ -535,7 +616,16 @@ export default function AddOrganisation() {
       const values = mapOrgToForm(orgData);
 
       form.setFieldsValue(values);
-
+      const countryIso = getCountryIsoByName(
+        values.organisationAddress?.country || "India",
+      );
+      const stateIso = getStateIsoByName(
+        countryIso,
+        values.organisationAddress?.state,
+      );
+      setSelCountryIso(countryIso);
+      setSelStateIso(stateIso);
+      setSelStateName(values.organisationAddress?.state);
       setOrgType(values.organisationType);
       setHasBranch(values.hasBranch);
       setCurrentStep(0);
@@ -686,7 +776,7 @@ export default function AddOrganisation() {
           landmark: null,
           city: values.organisationAddress?.city ?? "",
           state: values.organisationAddress?.state ?? "",
-          country: "India",
+          country: values.organisationAddress?.country ?? "India",
           pin_code: values.organisationAddress?.pin ?? "",
 
           latitude: null,
@@ -726,19 +816,21 @@ export default function AddOrganisation() {
         // gst_document: p.gstDocument?.[0]?.originFileObj ?? null,
         din_no: p.dinNumber ?? null,
         gender: p.gender ?? null,
-        date_of_birth: p.dob ? dayjs(p.dob).format("YYYY-MM-DD") : null,
+        date_of_birth: formatDateForPayload(p.dob),
         percentage_of_interest: p.percentage ?? null,
 
         current_address_line_1: p.currentAddress?.address1 ?? null,
         current_address_line_2: p.currentAddress?.address2 ?? null,
         current_city: p.currentAddress?.city ?? null,
         current_state: p.currentAddress?.state ?? null,
+        current_country: p.currentAddress?.country ?? "India",
         current_pin_code: p.currentAddress?.pin ?? null,
 
         permanent_address_line_1: p.permanentAddress?.address1 ?? null,
         permanent_address_line_2: p.permanentAddress?.address2 ?? null,
         permanent_city: p.permanentAddress?.city ?? null,
         permanent_state: p.permanentAddress?.state ?? null,
+        permanent_country: p.permanentAddress?.country ?? "India",
         permanent_pin_code: p.permanentAddress?.pin ?? null,
 
         family_details: {
@@ -790,15 +882,15 @@ export default function AddOrganisation() {
           acc[apiKey] = doc?.number ?? null;
 
           if (doc?.validity?.[0]) {
-            acc[apiKey.replace("_no", "_valid_from")] = dayjs(
+            acc[apiKey.replace("_no", "_valid_from")] = formatDateForPayload(
               doc.validity[0],
-            ).format("YYYY-MM-DD");
+            );
           }
 
           if (doc?.validity?.[1]) {
-            acc[apiKey.replace("_no", "_valid_to")] = dayjs(
+            acc[apiKey.replace("_no", "_valid_to")] = formatDateForPayload(
               doc.validity[1],
-            ).format("YYYY-MM-DD");
+            );
           }
 
           return acc;
@@ -830,7 +922,8 @@ export default function AddOrganisation() {
               landmark: null,
               city: b.city ?? "",
               state: b.state ?? "",
-              country: "India",
+              country: b.country ?? "India",
+              // country: "India",
               pin_code: b.pinNo ?? "",
 
               latitude: null,
@@ -1105,41 +1198,74 @@ export default function AddOrganisation() {
             <Input placeholder="Address line" />
           </Form.Item>
         </Col>
-        <Col xs={24} sm={12} md={6}>
+        <Col span={6}>
           <Form.Item
-            label="City"
-            name={["organisationAddress", "city"]}
-            rules={[{ required: true, message: "Enter city" }]}
+            label="Country"
+            name={["organisationAddress", "country"]}
+            rules={[{ required: true }]}
           >
-            <Input placeholder="City" />
-          </Form.Item>
-        </Col>
-        <Col xs={24} sm={12} md={4}>
-          <Form.Item
-            label="State"
-            name={["organisationAddress", "state"]}
-            rules={[
-              { required: true, message: "Enter state" },
-              {
-                pattern: /^[A-Za-z\s]+$/,
-                message: "Only alphabets are allowed",
-              },
-            ]}
-          >
-            <Input
-              placeholder="State"
-              onChange={(e) => {
-                const value = e.target.value.replace(/[^A-Za-z\s]/g, "");
-                form.setFieldsValue({
-                  organisationAddress: {
-                    ...form.getFieldValue("organisationAddress"),
-                    state: value,
-                  },
-                });
-              }}
+            <Select
+              options={getCountryOptions()}
+              onChange={(iso, option) =>
+                handleCountryChange(iso, option, "organisationAddress")
+              }
+              showSearch
+              optionFilterProp="label"
             />
           </Form.Item>
         </Col>
+
+        <Col span={6}>
+          <Form.Item
+            label="State"
+            name={["organisationAddress", "state"]}
+            rules={[{ required: true, message: "Please select state" }]}
+          >
+            <Select
+              options={getStateNameOptions(selCountryIso || "IN")}
+              onChange={(val, option) =>
+                handleStateChange(
+                  getStateIsoByName(selCountryIso || "IN", option?.label || val),
+                  option || { label: val },
+                  "organisationAddress",
+                )
+              }
+              disabled={!selCountryIso}
+              showSearch
+              placeholder="Select state"
+              optionFilterProp="label"
+            />
+          </Form.Item>
+        </Col>
+
+        <Col span={6}>
+          <Form.Item
+            label="City"
+            name={["organisationAddress", "city"]}
+            rules={[{ required: true, message: "Please select city" }]}
+          >
+            <Select
+              options={getCitiesForState(
+                selStateName ||
+                  form.getFieldValue(["organisationAddress", "state"]),
+                selCountryIso || "IN",
+              )}
+              disabled={
+                !selStateName &&
+                !form.getFieldValue(["organisationAddress", "state"])
+              }
+              showSearch
+              placeholder={
+                selStateName ||
+                form.getFieldValue(["organisationAddress", "state"])
+                  ? "Select city"
+                  : "Select state first"
+              }
+              optionFilterProp="label"
+            />
+          </Form.Item>
+        </Col>
+
         <Col xs={24} sm={12} md={4}>
           <Form.Item
             label="PIN Code"
@@ -1658,36 +1784,129 @@ export default function AddOrganisation() {
                       <Input placeholder="Address line2" />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} sm={12} md={4}>
+                  <Col span={6}>
                     <Form.Item
-                      {...restField}
-                      label="City"
-                      name={[name, "currentAddress", "city"]}
-                      rules={[
-                        {
-                          pattern: /^[A-Za-z\s]+$/,
-                          message: "Only letters are allowed",
-                        },
-                      ]}
+                      label="Country"
+                      name={[name, "currentAddress", "country"]}
+                      initialValue="India"
+                      rules={[{ required: true }]}
                     >
-                      <Input placeholder="City" />
+                      <Select
+                        options={getCountryOptions()}
+                        showSearch
+                        optionFilterProp="label"
+                        onChange={(iso, option) => {
+                          form.setFieldValue(
+                            ["partners", name, "currentAddress", "state"],
+                            undefined,
+                          );
+                          form.setFieldValue(
+                            ["partners", name, "currentAddress", "city"],
+                            undefined,
+                          );
+                          form.setFieldValue(
+                            ["partners", name, "currentAddress", "country"],
+                            option.label,
+                          );
+                        }}
+                      />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item
-                      {...restField}
-                      label="State"
-                      name={[name, "currentAddress", "state"]}
-                      rules={[
-                        {
-                          pattern: /^[A-Za-z\s]+$/,
-                          message: "Only letters are allowed",
-                        },
-                      ]}
-                    >
-                      <Input placeholder="State" />
-                    </Form.Item>
-                  </Col>
+
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(prevValues, currentValues) =>
+                      prevValues?.partners?.[name]?.currentAddress?.country !==
+                      currentValues?.partners?.[name]?.currentAddress?.country
+                    }
+                  >
+                    {({ getFieldValue }) => {
+                      const pCountry =
+                        getFieldValue([
+                          "partners",
+                          name,
+                          "currentAddress",
+                          "country",
+                        ]) || "India";
+                      const countryIso =
+                        getCountryIsoByName(pCountry) || "IN";
+                      return (
+                        <Col span={6}>
+                          <Form.Item
+                            label="State"
+                            name={[name, "currentAddress", "state"]}
+                            rules={[{ required: true, message: "Please select state" }]}
+                          >
+                            <Select
+                              options={getStateNameOptions(countryIso)}
+                              showSearch
+                              optionFilterProp="label"
+                              placeholder="Select state"
+                              onChange={(val, option) => {
+                                form.setFieldValue(
+                                  ["partners", name, "currentAddress", "city"],
+                                  undefined,
+                                );
+                                form.setFieldValue(
+                                  ["partners", name, "currentAddress", "state"],
+                                  option?.label || val,
+                                );
+                              }}
+                            />
+                          </Form.Item>
+                        </Col>
+                      );
+                    }}
+                  </Form.Item>
+
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(prevValues, currentValues) =>
+                      prevValues?.partners?.[name]?.currentAddress?.state !==
+                        currentValues?.partners?.[name]?.currentAddress?.state ||
+                      prevValues?.partners?.[name]?.currentAddress?.country !==
+                        currentValues?.partners?.[name]?.currentAddress?.country
+                    }
+                  >
+                    {({ getFieldValue }) => {
+                      const pCountry =
+                        getFieldValue([
+                          "partners",
+                          name,
+                          "currentAddress",
+                          "country",
+                        ]) || "India";
+                      const pState = getFieldValue([
+                        "partners",
+                        name,
+                        "currentAddress",
+                        "state",
+                      ]);
+                      const countryIso =
+                        getCountryIsoByName(pCountry) || "IN";
+                      const cityOptions = getCitiesForState(pState, countryIso);
+
+                      return (
+                        <Col span={6}>
+                          <Form.Item
+                            label="City"
+                            name={[name, "currentAddress", "city"]}
+                            rules={[{ required: true, message: "Please select city" }]}
+                          >
+                            <Select
+                              placeholder={
+                                pState ? "Select city" : "Select state first"
+                              }
+                              disabled={!pState}
+                              options={cityOptions}
+                              showSearch
+                              optionFilterProp="label"
+                            />
+                          </Form.Item>
+                        </Col>
+                      );
+                    }}
+                  </Form.Item>
                   <Col xs={24} sm={12} md={4}>
                     <Form.Item
                       {...restField}
@@ -1762,36 +1981,129 @@ export default function AddOrganisation() {
                       <Input placeholder="Address line2" />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} sm={12} md={4}>
+                  <Col span={6}>
                     <Form.Item
-                      {...restField}
-                      label="City"
-                      name={[name, "permanentAddress", "city"]}
-                      rules={[
-                        {
-                          pattern: /^[A-Za-z\s]+$/,
-                          message: "Only letters are allowed",
-                        },
-                      ]}
+                      label="Country"
+                      name={[name, "permanentAddress", "country"]}
+                      initialValue="India"
+                      rules={[{ required: true }]}
                     >
-                      <Input placeholder="City" />
+                      <Select
+                        options={getCountryOptions()}
+                        showSearch
+                        optionFilterProp="label"
+                        onChange={(iso, option) => {
+                          form.setFieldValue(
+                            ["partners", name, "permanentAddress", "state"],
+                            undefined,
+                          );
+                          form.setFieldValue(
+                            ["partners", name, "permanentAddress", "city"],
+                            undefined,
+                          );
+                          form.setFieldValue(
+                            ["partners", name, "permanentAddress", "country"],
+                            option.label,
+                          );
+                        }}
+                      />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} sm={12} md={4}>
-                    <Form.Item
-                      {...restField}
-                      label="State"
-                      name={[name, "permanentAddress", "state"]}
-                      rules={[
-                        {
-                          pattern: /^[A-Za-z\s]+$/,
-                          message: "Only letters are allowed",
-                        },
-                      ]}
-                    >
-                      <Input placeholder="State" />
-                    </Form.Item>
-                  </Col>
+
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(prevValues, currentValues) =>
+                      prevValues?.partners?.[name]?.permanentAddress?.country !==
+                      currentValues?.partners?.[name]?.permanentAddress?.country
+                    }
+                  >
+                    {({ getFieldValue }) => {
+                      const pCountry =
+                        getFieldValue([
+                          "partners",
+                          name,
+                          "permanentAddress",
+                          "country",
+                        ]) || "India";
+                      const countryIso =
+                        getCountryIsoByName(pCountry) || "IN";
+                      return (
+                        <Col span={6}>
+                          <Form.Item
+                            label="State"
+                            name={[name, "permanentAddress", "state"]}
+                            rules={[{ required: true, message: "Please select state" }]}
+                          >
+                            <Select
+                              options={getStateNameOptions(countryIso)}
+                              showSearch
+                              optionFilterProp="label"
+                              placeholder="Select state"
+                              onChange={(val, option) => {
+                                form.setFieldValue(
+                                  ["partners", name, "permanentAddress", "city"],
+                                  undefined,
+                                );
+                                form.setFieldValue(
+                                  ["partners", name, "permanentAddress", "state"],
+                                  option?.label || val,
+                                );
+                              }}
+                            />
+                          </Form.Item>
+                        </Col>
+                      );
+                    }}
+                  </Form.Item>
+
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(prevValues, currentValues) =>
+                      prevValues?.partners?.[name]?.permanentAddress?.state !==
+                        currentValues?.partners?.[name]?.permanentAddress?.state ||
+                      prevValues?.partners?.[name]?.permanentAddress?.country !==
+                        currentValues?.partners?.[name]?.permanentAddress?.country
+                    }
+                  >
+                    {({ getFieldValue }) => {
+                      const pCountry =
+                        getFieldValue([
+                          "partners",
+                          name,
+                          "permanentAddress",
+                          "country",
+                        ]) || "India";
+                      const pState = getFieldValue([
+                        "partners",
+                        name,
+                        "permanentAddress",
+                        "state",
+                      ]);
+                      const countryIso =
+                        getCountryIsoByName(pCountry) || "IN";
+                      const cityOptions = getCitiesForState(pState, countryIso);
+
+                      return (
+                        <Col span={6}>
+                          <Form.Item
+                            label="City"
+                            name={[name, "permanentAddress", "city"]}
+                            rules={[{ required: true, message: "Please select city" }]}
+                          >
+                            <Select
+                              placeholder={
+                                pState ? "Select city" : "Select state first"
+                              }
+                              disabled={!pState}
+                              options={cityOptions}
+                              showSearch
+                              optionFilterProp="label"
+                            />
+                          </Form.Item>
+                        </Col>
+                      );
+                    }}
+                  </Form.Item>
                   <Col xs={24} sm={12} md={4}>
                     <Form.Item
                       {...restField}
@@ -2665,30 +2977,125 @@ export default function AddOrganisation() {
                             <Input placeholder="Branch name" />
                           </Form.Item>
                         </Col>
-                        <Col xs={12} sm={6} md={5}>
+                        <Col span={6}>
                           <Form.Item
-                            {...restField}
-                            label="City"
-                            name={[name, "city"]}
+                            label="Country"
+                            name={[name, "country"]}
+                            initialValue="India"
+                            rules={[{ required: true, message: "Please select country" }]}
                           >
-                            <Input placeholder="City" />
+                            <Select
+                              options={getCountryOptions()}
+                              showSearch
+                              optionFilterProp="label"
+                              onChange={(iso, option) => {
+                                form.setFieldValue(
+                                  ["branches", name, "country"],
+                                  option?.label || "India",
+                                );
+                                form.setFieldValue(
+                                  ["branches", name, "state"],
+                                  undefined,
+                                );
+                                form.setFieldValue(
+                                  ["branches", name, "city"],
+                                  undefined,
+                                );
+                              }}
+                            />
                           </Form.Item>
                         </Col>
-                        <Col xs={12} sm={6} md={5}>
-                          <Form.Item
-                            {...restField}
-                            label="State"
-                            name={[name, "state"]}
-                            rules={[
-                              {
-                                pattern: /^[A-Za-z\s]+$/,
-                                message: "Only letters are allowed",
-                              },
-                            ]}
-                          >
-                            <Input placeholder="State" />
-                          </Form.Item>
-                        </Col>
+
+                        <Form.Item
+                          noStyle
+                          shouldUpdate={(prevValues, currentValues) =>
+                            prevValues?.branches?.[name]?.country !==
+                            currentValues?.branches?.[name]?.country
+                          }
+                        >
+                          {({ getFieldValue }) => {
+                            const branchCountry =
+                              getFieldValue(["branches", name, "country"]) ||
+                              "India";
+                            const countryIso =
+                              getCountryIsoByName(branchCountry) || "IN";
+                            return (
+                              <Col span={6}>
+                                <Form.Item
+                                  label="State"
+                                  name={[name, "state"]}
+                                  rules={[{ required: true, message: "Please select state" }]}
+                                >
+                                  <Select
+                                    placeholder="Select state"
+                                    options={getStateNameOptions(countryIso)}
+                                    showSearch
+                                    optionFilterProp="label"
+                                    onChange={(val, option) => {
+                                      form.setFieldValue(
+                                        ["branches", name, "state"],
+                                        option?.label || val,
+                                      );
+                                      form.setFieldValue(
+                                        ["branches", name, "city"],
+                                        undefined,
+                                      );
+                                    }}
+                                  />
+                                </Form.Item>
+                              </Col>
+                            );
+                          }}
+                        </Form.Item>
+
+                        <Form.Item
+                          noStyle
+                          shouldUpdate={(prevValues, currentValues) =>
+                            prevValues?.branches?.[name]?.state !==
+                              currentValues?.branches?.[name]?.state ||
+                            prevValues?.branches?.[name]?.country !==
+                              currentValues?.branches?.[name]?.country
+                          }
+                        >
+                          {({ getFieldValue }) => {
+                            const branchCountry =
+                              getFieldValue(["branches", name, "country"]) ||
+                              "India";
+                            const branchState = getFieldValue([
+                              "branches",
+                              name,
+                              "state",
+                            ]);
+                            const countryIso =
+                              getCountryIsoByName(branchCountry) || "IN";
+                            const cityOptions = getCitiesForState(
+                              branchState,
+                              countryIso,
+                            );
+
+                            return (
+                              <Col span={6}>
+                                <Form.Item
+                                  label="City"
+                                  name={[name, "city"]}
+                                  rules={[{ required: true, message: "Please select city" }]}
+                                >
+                                  <Select
+                                    placeholder={
+                                      branchState
+                                        ? "Select city"
+                                        : "Select state first"
+                                    }
+                                    disabled={!branchState}
+                                    options={cityOptions}
+                                    showSearch
+                                    optionFilterProp="label"
+                                  />
+                                </Form.Item>
+                              </Col>
+                            );
+                          }}
+                        </Form.Item>
                         <Col xs={12} sm={6} md={5}>
                           <Form.Item
                             {...restField}
@@ -2853,7 +3260,11 @@ export default function AddOrganisation() {
                   ))}
                   <Button
                     type="dashed"
-                    onClick={() => add()}
+                    onClick={() =>
+                      add({
+                        country: "India",
+                      })
+                    }
                     block
                     icon={<PlusOutlined />}
                   >

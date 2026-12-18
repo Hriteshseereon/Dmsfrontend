@@ -1,21 +1,25 @@
 // Sidebar.js
-import { Menu } from "antd";
+import { Menu, Tooltip } from "antd";
 import { NavLink, useLocation } from "react-router-dom";
 import { useMemo } from "react";
-import './sidebar.css';
+import "./sidebar.css";
+import { useNavigate } from "react-router-dom";
 import {
   DashboardOutlined,
   ShoppingCartOutlined,
   TagsOutlined,
+  BookOutlined,
   DatabaseOutlined,
   FileTextOutlined,
   ApartmentOutlined,
   WalletOutlined,
- GoldOutlined,
- LineChartOutlined,
+  GoldOutlined,
+  LineChartOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  LeftOutlined, RightOutlined
+  LeftOutlined,
+  RightOutlined,
+  ArrowLeftOutlined,
 } from "@ant-design/icons";
 import { useAuth } from "../../../context/AuthContext";
 const SIDEBAR_EXPANDED = 240; // 18rem
@@ -44,31 +48,35 @@ const pickPreferredModule = (orgModules = []) => {
 };
 
 // ===== Header =====
-const SidebarHeader = ({ collapsed, onToggle }) => {
+const SidebarHeader = ({ collapsed, onNavClick }) => {
+  const navigate = useNavigate();
   const location = useLocation();
   const { orgModules } = useAuth();
 
   // determine preferred module once
-  const preferredModule = useMemo(() => pickPreferredModule(orgModules), [orgModules]);
+  const preferredModule = useMemo(
+    () => pickPreferredModule(orgModules),
+    [orgModules],
+  );
 
   // map preferred module to routes for dashboard & organisation
   const dashboardRoute =
     preferredModule === "dms"
       ? "/dms"
       : preferredModule === "ams"
-      ? "/ams/dashboard"
-      : preferredModule === "wms"
-      ? "/wms/dashboard"
-      : "/dashboard"; // fallback
+        ? "/ams/dashboard"
+        : preferredModule === "wms"
+          ? "/wms/dashboard"
+          : "/dashboard"; // fallback
 
   const organisationRoute =
     preferredModule === "dms"
       ? "/dms/organisation"
       : preferredModule === "ams"
-      ? "/dms/organisation"
-      : preferredModule === "wms"
-      ? "/dms/organisation"
-      : "/organisation";
+        ? "/dms/organisation"
+        : preferredModule === "wms"
+          ? "/dms/organisation"
+          : "/organisation";
 
   const linkClasses = (path) =>
     `font-semibold no-underline flex items-center px-1 py-1 rounded-md ${
@@ -80,29 +88,30 @@ const SidebarHeader = ({ collapsed, onToggle }) => {
   return (
     <div className="sidebar-header">
       <div className="flex flex-col items-start p-4 border-b border-gray-200">
-       <div className="flex items-center justify-between w-full">
- <div className="sidebar-logo-wrapper">
-  <img
-    src="https://res.cloudinary.com/dfm1xhhwx/image/upload/v1763008447/Aumlogo_gvleis.jpg"
-    alt="Logo"
-    className={`sidebar-logo ${collapsed ? "collapsed" : ""}`}
-  />
-</div>
+        <div className="flex items-center gap-2 w-full">
+          <Tooltip title="Back to Organisations" placement="right">
+            <button
+              onClick={() => navigate("/organizations")}
+              className="p-2 rounded-md hover:bg-amber-100 text-amber-800"
+            >
+              <ArrowLeftOutlined />
+            </button>
+          </Tooltip>
 
-
-          {/* <button
-            onClick={onToggle}
-            className="p-2 rounded-md hover:bg-amber-100 text-amber-800"
-          >
-            {collapsed ? <RightOutlined /> : <LeftOutlined />}
-          </button> */}
+          <div className="sidebar-logo-wrapper">
+            <img
+              src="https://res.cloudinary.com/dfm1xhhwx/image/upload/v1763008447/Aumlogo_gvleis.jpg"
+              alt="Logo"
+              className={`sidebar-logo ${collapsed ? "collapsed" : ""}`}
+            />
+          </div>
         </div>
-
 
         <div className="flex gap-2 mt-4 sidebar-header-tab">
           <NavLink
             to={dashboardRoute}
             end
+            onClick={onNavClick}
             className={({ isActive }) =>
               `font-semibold no-underline flex items-center px-3 py-1 rounded-md ${
                 isActive
@@ -117,6 +126,7 @@ const SidebarHeader = ({ collapsed, onToggle }) => {
 
           <NavLink
             to={organisationRoute}
+            onClick={onNavClick}
             className={({ isActive }) =>
               `font-semibold no-underline flex items-center px-1 py-1 rounded-md ${
                 isActive
@@ -141,70 +151,79 @@ const baseMenuItems = [
     label: "Purchase Module",
     path: "/dms/purchase",
     icon: <ShoppingCartOutlined />,
-    module: "dms",
-    required: "purchase",
+    moduleKey: "purchase",
+    category: "dms",
   },
   {
     key: "sales",
     label: "Sales Module",
     path: "/dms/sales",
     icon: <TagsOutlined />,
-    module: "dms",
-    required: "sales",
+    moduleKey: "sales",
+    category: "dms",
+  },
+  {
+    key: "accounts",
+    label: "Accounting Module",
+    path: "/dms/accounts",
+    icon: <BookOutlined />,
+    moduleKey: "accounts",
+    category: "dms",
   },
   {
     key: "reports",
     label: "Reports & Analytics",
     path: "/dms/reports",
     icon: <FileTextOutlined />,
-    module: "dms",
-    required: "reports",
+    moduleKey: "reports",
+    category: "dms",
   },
   {
     key: "master",
     label: "Master Data",
     path: "/dms/mastermodule",
     icon: <DatabaseOutlined />,
-    module: "dms",
-    required: "master",
+    moduleKey: "master",
+    category: "dms",
   },
   {
     isSection: true,
     label: "Asset Module",
-    module: "ams",
-    required: "asset",
+    moduleKey: "ams",
+    category: "ams",
   },
   {
     key: "asset-product",
     label: "Asset Master",
     path: "/ams/dashboard",
     icon: <GoldOutlined />,
-    module: "ams",
-    required: "asset",
+    moduleKey: "ams",
+    category: "ams",
   },
   {
     isSection: true,
     label: "Wealth Module",
-    module: "wms",
-    required: "wealth",
+    moduleKey: "wms",
+    category: "wms",
   },
   {
     key: "wealth-product",
     label: "Wealth Master",
     path: "/wms/dashboard",
     icon: <WalletOutlined />,
-    module: "wms",
-    required: "wealth",
+    moduleKey: "wms",
+    category: "wms",
   },
 ];
 
-const SidebarMenu = ({ collapsed }) => {
+const SidebarMenu = ({ collapsed, onNavClick }) => {
   const location = useLocation();
-  const { user, orgModules } = useAuth();
+  const { user, orgModules, hasModuleAccess, isAdmin } = useAuth();
 
   const getActiveKey = (pathname) => {
     if (pathname.startsWith("/dms/purchase")) return "purchase";
     if (pathname.startsWith("/dms/sales")) return "sales";
+    if (pathname.startsWith("/dms/accounts")) return "accounts";
     if (pathname.startsWith("/dms/reports")) return "reports";
     if (pathname.startsWith("/dms/master/product")) return "master-product";
     if (pathname.startsWith("/dms/master/business-partner"))
@@ -218,43 +237,32 @@ const SidebarMenu = ({ collapsed }) => {
   const activeKey = getActiveKey(location.pathname);
 
   const menuItems = baseMenuItems.filter((item) => {
-    // check if module is in orgModules
-    if (item.module) {
-      // safe-check: normalize orgModules to uppercase if it's an array of strings/objects
+    // Check if category is enabled in organisation orgModules (if present)
+    if (item.category) {
       const modulesNormalized = Array.isArray(orgModules)
-        ? orgModules.map((m) => (typeof m === "string" ? m.toUpperCase() : (m.key || m.module || m.name || "").toUpperCase()))
+        ? orgModules.map((m) =>
+            typeof m === "string"
+              ? m.toUpperCase()
+              : (m.key || m.module || m.name || "").toUpperCase()
+          )
         : [];
 
-      if (modulesNormalized.length > 0 && !modulesNormalized.includes(item.module.toUpperCase())) {
+      if (
+        modulesNormalized.length > 0 &&
+        !modulesNormalized.includes(item.category.toUpperCase())
+      ) {
         return false;
       }
     }
 
-    // if admin then allow all submodules
-    if (user?.role === "admin") {
+    // Admins have access to everything
+    if (isAdmin || user?.role === "admin" || user?.is_admin) {
       return true;
     }
 
-    // check if user has permission to this module
-    if (item.required) {
-      const modulePermission = Array.isArray(user?.permissions)
-        ? user.permissions.find((p) => (p.module || "").toLowerCase() === item.module)
-        : user?.permissions?.[item.module?.toUpperCase?.()] || null;
-
-      if (!modulePermission) {
-        return false;
-      }
-
-      // support both object submodules or map of flags
-      const subs = modulePermission?.submodules || modulePermission?.submodule || {};
-      if (Array.isArray(subs)) {
-        return subs.includes(item.required);
-      }
-      if (typeof subs === "object") {
-        return !!subs[item.required];
-      }
-
-      return false;
+    // Check granular module permission
+    if (item.moduleKey) {
+      return hasModuleAccess(item.moduleKey);
     }
 
     return true;
@@ -276,34 +284,36 @@ const SidebarMenu = ({ collapsed }) => {
       "
     >
       {menuItems.map((item) =>
-          item.isSection ? (
-      !collapsed && (
-        <div
-          key={item.label}
-          className="px-4 py-2 text-amber-800 font-semibold text-sm"
-        >
-          {item.label}
-        </div>
-      )
-    ) : (
-         <Menu.Item key={item.key} icon={item.icon}>
-          <NavLink
-            to={item.path}
-            className="sidebar-menu-link"
-          >
-            <span className={`sidebar-menu-label ${collapsed ? "hidden" : ""}`}>
+        item.isSection ? (
+          !collapsed && (
+            <div
+              key={item.label}
+              className="px-4 py-2 text-amber-800 font-semibold text-sm"
+            >
               {item.label}
-            </span>
-          </NavLink>
-        </Menu.Item>
-
-        )
+            </div>
+          )
+        ) : (
+          <Menu.Item key={item.key} icon={item.icon}>
+            <NavLink to={item.path} className="sidebar-menu-link" onClick={onNavClick}>
+              <span
+                className={`sidebar-menu-label ${collapsed ? "hidden" : ""}`}
+              >
+                {item.label}
+              </span>
+            </NavLink>
+          </Menu.Item>
+        ),
       )}
     </Menu>
   );
 };
 
-const Sidebar = ({ collapsed, onToggle }) => {
+const Sidebar = ({ collapsed, onToggle, onNavClick }) => {
+  const handleNavClick = () => {
+    if (!collapsed) onNavClick?.();
+  };
+
   return (
     <aside
       className="sidebar fixed left-0 top-0 h-screen bg-white shadow-md transition-all duration-300 relative"
@@ -313,23 +323,18 @@ const Sidebar = ({ collapsed, onToggle }) => {
       }}
     >
       {/* Sidebar content */}
-      <SidebarHeader collapsed={collapsed} />
+      <SidebarHeader collapsed={collapsed} onNavClick={handleNavClick} />
 
       <div className="flex-1 mt-2 overflow-y-auto">
-        <SidebarMenu collapsed={collapsed} />
+        <SidebarMenu collapsed={collapsed} onNavClick={handleNavClick} />
       </div>
 
       {/* Toggle Button (CENTERED) */}
-      <button
-        onClick={onToggle}
-        className="sidebar-toggle-center"
-      >
+      <button onClick={onToggle} className="sidebar-toggle-center">
         {collapsed ? <RightOutlined /> : <LeftOutlined />}
       </button>
     </aside>
   );
 };
-
-
 
 export default Sidebar;

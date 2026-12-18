@@ -6,14 +6,9 @@ import Signup from "../components/Signup";
 import Dashboard from "../pages/Dashboard";
 import ProfileSettings from "../pages/ProfileSettings";
 import Layout from "../pages/Layout";
-import Contract from "../pages/Contract"
-import Order from "../pages/Order"
-import RaiseDispute from "../pages/RaiseDispute"
-import DeliveryStatus from "../pages/DelivereyStatus"
-import Wallet from "../pages/Wallet"
-import PendingTransaction from "../pages/PendingTransactions";
-import ApprovedDeliveries from "../pages/Approved";
-import ReportAnalytic from "../pages/reports/ReportAnaytics";
+import Contract from "../pages/Contract";
+import Invoices from "../pages/Invoices";
+import Ledger from "../pages/Ledger";
 
 export default function AppRouter() {
     const { currentUser } = useAuth();
@@ -37,14 +32,9 @@ export default function AppRouter() {
             >
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/contract" element={<Contract />} />
-                <Route path="/order" element={<Order />} />
-                <Route path="/rise-dispute" element={<RaiseDispute />} />
-                <Route path="/deliverey-status" element={<DeliveryStatus />} />
+                <Route path="/invoices" element={<Invoices />} />
+                <Route path="/ledger" element={<Ledger />} />
                 <Route path="/profile-settings" element={<ProfileSettings />} />
-                <Route path="/reports" element={<ReportAnalytic />} />
-                <Route path="/wallet" element={<Wallet />} />
-                <Route path="/pending-transaction" element={<PendingTransaction />} />
-                <Route path="/approved-deliveries" element={<ApprovedDeliveries />} />
             </Route>
         </Routes>
     );

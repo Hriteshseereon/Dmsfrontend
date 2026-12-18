@@ -1,24 +1,22 @@
- import React, { useState,useEffect } from "react";  
-import { positiveNumberInputProps } from "../../../helpers/numberInput";
-import {
-  requiredPositiveNumber,
-  optionalPositiveNumber,
-  percentageValidation,
-} from "../../../helpers/formValidation";
-import { exportToExcel } from "../../../../../utils/exportToExcel";
-import { getPurchaseOrder,getPurchaseContract ,getSoudaByContractId,addPurchaseOrder,getPurchaseOrderById,updatePurchaseOrder} from "../../../../../api/purchase";
+import React, { useState, useEffect, useRef } from "react";
+import dayjs from "dayjs";
+import customParseFormat from "dayjs/plugin/customParseFormat";
 import {
   Table,
   Input,
   Button,
   Modal,
-  Form,
   Select,
-  InputNumber,
-  DatePicker,
   Row,
   Col,
+  Card,
   message,
+  Form,
+  InputNumber,
+  Dropdown,
+  Popover,
+  Tag,
+  Tooltip,
 } from "antd";
 import {
   SearchOutlined,
@@ -27,1217 +25,3997 @@ import {
   EyeOutlined,
   EditOutlined,
   DownloadOutlined,
+  DownOutlined,
+  SendOutlined,
+  TruckOutlined,
+  DeleteOutlined,
+  SafetyOutlined,
+  ReloadOutlined,
+  WarningOutlined,
+  CalendarOutlined,
 } from "@ant-design/icons";
-import dayjs from "dayjs";
+
+import { exportToExcel } from "../../../../../utils/exportToExcel";
+import {
+  getPurchaseSalesContractOrders,
+  getPurchaseSalesContractOrderById,
+  createpurchaseOrder,
+  getAllTransport,
+  addAssignment,
+  updatePurchaseSalesContractOrder,
+  downloadPurchaseOrderPDF,
+  getVehiclePlacements,
+} from "../../../../../api/purchase";
+import {
+  getSalesContractById,
+  updateSalesContract,
+  getSalescontractGroups,
+  getCustomersByOrganisation,
+  getAllBrokerName,
+  getAllPlantsName,
+  getProductByplant,
+  getunusedSaleContractGroup,
+  getAllPassingWeight,
+} from "../../../../../api/sales";
+import {
+  getAllWhatsappGroups,
+  sendWhatsappMessage,
+} from "../../../../../api/whatapgroup";
+import { getAllVehicles } from "../../../../../api/vehiclemaster";
+import useSessionStore from "../../../../../store/sessionStore";
+import {
+  createFinancialYearDisabledDate,
+  useSelectedFinancialYear,
+} from "../../../../../utils/financialYearValidation";
+import AppDatePicker from "../../../../../components/AppDatePicker";
+
+dayjs.extend(customParseFormat);
 
 const { Option } = Select;
 
+const statusOptions = ["Pending", "Approved", "Rejected"];
 
+// shared pill badge
+const renderStatusBadge = (status) => {
+  const base = "px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap";
+  if (status === "Approved")
+    return (
+      <span className={`${base} bg-green-100 text-green-700`}>{status}</span>
+    );
+  if (status === "Pending" || status === "Fresh")
+    return (
+      <span className={`${base} bg-yellow-100 text-yellow-700`}>{status}</span>
+    );
+  if (status === "TransportAssign")
+    return (
+      <span className={`${base} bg-blue-100 text-blue-700`}>Placement</span>
+    );
+  return (
+    <span className={`${base} bg-red-100 text-red-700`}>{status || "-"}</span>
+  );
+};
 
-const purchaseIndentJSON = {
-  records: [
-    {
-      key: 1,
-      soudaNo: "SOUDA-001",
-      plantName: "Kalinga Oils Pvt. Ltd.",
-      plantCode: "PC1",
-      indentDate: "2024-10-01",
-      deliveryDate: "2024-12-09",
-      deliveryAddress: "Plot 12, Industrial Area, Bhubaneswar",
-      companyName: "Jay Traders",
-      depoName: "Bhubaneswar Depot",
-      items: [
-        {
-          item: "Mustard Oil",
-          itemCode: "ITM-MUST-1",
-          qty: 5000,
-          freeQty: 200,
-          totalQty: 5200,
-          uom: "Litre",
-          rate: 120,
-          discountPercent: 2,
-          discountAmt: 12000,
-          grossWt: 2100,
-          totalGrossWt: 1020,
-          grossAmount: 67080,
-        },
-      ],
-      totalQty: 5200,
-      totalAmt: 588000,
-      status: "Approved",
-    },
-  ],
-  uomOptions: ["Litre", "Kg", "Packet", "Box"],
-  statusOptions: ["Approved", "Pending", "Rejected"],
-  soudaNoOptions: ["SOUDA-001", "SOUDA-002", "SOUDA-003"],
+// strict multi-format date parser (matches SalesSouda.jsx) — needed because
+// the API returns dates as "DD-MM-YYYY" (e.g. "14-07-2026"), which dayjs's
+// default loose parser can misread as MM-DD-YYYY and mark invalid.
+const parseApiDate = (value) => {
+  if (!value) return null;
+
+  let d = dayjs(value, "DD-MM-YYYY", true);
+  if (d.isValid()) return d;
+
+  d = dayjs(value, "DD-MM-YYYY HH:mm:ss", true);
+  if (d.isValid()) return d;
+
+  d = dayjs(value, "YYYY-MM-DD", true);
+  if (d.isValid()) return d;
+
+  d = dayjs(value);
+  return d.isValid() ? d : null;
+};
+
+const fmtDate = (d) => {
+  const parsed = parseApiDate(d);
+  return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
 export default function PurchaseIndent() {
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [isViewModalOpen, setIsViewModalOpen] = useState(false);
-  const [selectedRecord, setSelectedRecord] = useState(null);
- const [soudaContracts, setSoudaContracts] = useState([]);
+  // ---------- main order list ----------
   const [data, setData] = useState([]);
- const [loading, setLoading] = useState(false);
- const [contractItems, setContractItems] = useState([]);
-const [vendor, setVendor] = useState(null);
-const [selectedVendor, setSelectedVendor] = useState(null);
-
+  const [loading, setLoading] = useState(false);
   const [searchText, setSearchText] = useState("");
 
-  const [addForm] = Form.useForm();
-  const [editForm] = Form.useForm();
-  const [viewForm] = Form.useForm();
+  // ---------- modal control ----------
+  const [modalMode, setModalMode] = useState(null); // "add" | "edit" | "view" | null
+  const [selectedRecord, setSelectedRecord] = useState(null);
+  const [statusValue, setStatusValue] = useState("Pending");
+  const [submitting, setSubmitting] = useState(false);
+
+  // ---------- available sale contracts (Add/Edit modal) ----------
+  const [availableContracts, setAvailableContracts] = useState([]);
+  const [contractsLoading, setContractsLoading] = useState(false);
+  const [selectedRowKeys, setSelectedRowKeys] = useState([]);
+
+  // ---------- search text for the contracts table inside modal ----------
+  const [contractSearch, setContractSearch] = useState("");
+
+  const [vehicleModalOpen, setVehicleModalOpen] = useState(false);
+  const [selectedPoForVehicles, setSelectedPoForVehicles] = useState(null);
+  const [vehicleCountInput, setVehicleCountInput] = useState(null);
+  const [poVehicleCount, setPoVehicleCount] = useState(null);
+  const [contractSerialNumbers, setContractSerialNumbers] = useState({});
+
+  // Extend Single Contract modal state on release
+  const [extendSingleModal, setExtendSingleModal] = useState({
+    open: false,
+    contractId: null,
+    contractNumber: "",
+    customerName: "",
+    extendedUpto: null,
+    blockingContracts: [],
+  });
+  const [extendingLoading, setExtendingLoading] = useState(false);
+
+  const extractContractErrorInfo = (err, defaultMsg = "Operation failed") => {
+    const errorData = err?.response?.data;
+    let errorMsg = "";
+    let isContractExpiredOrUnapproved = false;
+
+    if (errorData) {
+      if (typeof errorData === "string") {
+        errorMsg = errorData;
+      } else if (errorData.sale_contracts) {
+        if (
+          typeof errorData.sale_contracts === "object" &&
+          !Array.isArray(errorData.sale_contracts)
+        ) {
+          errorMsg =
+            errorData.sale_contracts.status ||
+            Object.values(errorData.sale_contracts)
+              .map((v) => (Array.isArray(v) ? v.join(", ") : String(v)))
+              .join(" | ");
+        } else if (Array.isArray(errorData.sale_contracts)) {
+          errorMsg = errorData.sale_contracts.join(", ");
+        } else if (typeof errorData.sale_contracts === "string") {
+          errorMsg = errorData.sale_contracts;
+        }
+      } else if (errorData.message) {
+        errorMsg =
+          typeof errorData.message === "object"
+            ? JSON.stringify(errorData.message)
+            : String(errorData.message);
+      } else if (errorData.detail) {
+        errorMsg =
+          typeof errorData.detail === "object"
+            ? JSON.stringify(errorData.detail)
+            : String(errorData.detail);
+      } else if (errorData.error) {
+        errorMsg =
+          typeof errorData.error === "object"
+            ? JSON.stringify(errorData.error)
+            : String(errorData.error);
+      } else if (errorData.non_field_errors) {
+        errorMsg = Array.isArray(errorData.non_field_errors)
+          ? errorData.non_field_errors.join(", ")
+          : String(errorData.non_field_errors);
+      } else if (typeof errorData === "object") {
+        const parts = [];
+        Object.entries(errorData).forEach(([k, v]) => {
+          if (typeof v === "object" && v !== null) {
+            Object.entries(v).forEach(([subK, subV]) => {
+              parts.push(
+                `${subK}: ${Array.isArray(subV) ? subV.join(", ") : subV}`,
+              );
+            });
+          } else {
+            parts.push(`${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
+          }
+        });
+        errorMsg = parts.join(" | ");
+      }
+    }
+
+    if (!errorMsg) {
+      errorMsg = err?.message || defaultMsg;
+    }
+
+    const lowerMsg = errorMsg.toLowerCase();
+    if (
+      lowerMsg.includes("only approved sale contracts") ||
+      lowerMsg.includes("approved") ||
+      lowerMsg.includes("expired") ||
+      lowerMsg.includes("expire") ||
+      lowerMsg.includes("valid")
+    ) {
+      isContractExpiredOrUnapproved = true;
+    }
+
+    return { errorMsg, isContractExpiredOrUnapproved };
+  };
+
+  const getVehicleSerialNumber = (contractId, detail) => {
+    if (!detail) return null;
+    const scList = detail.sale_contracts || [];
+    const matched = scList.find(
+      (c) =>
+        typeof c === "object" &&
+        (c?.contract_id === contractId ||
+          c?.sale_contract_id === contractId ||
+          c?.id === contractId)
+    );
+    if (matched && matched.vehicle_serial_number !== undefined) {
+      return matched.vehicle_serial_number;
+    }
+    const detailsList =
+      detail.sale_contract_details ||
+      detail.sales_contract_details ||
+      detail.sale_contracts_details ||
+      detail.sales_contracts_details ||
+      [];
+    const matchedDetail = detailsList.find(
+      (c) =>
+        c?.contract_id === contractId ||
+        c?.sale_contract_id === contractId ||
+        c?.id === contractId
+    );
+    if (matchedDetail && matchedDetail.vehicle_serial_number !== undefined) {
+      return matchedDetail.vehicle_serial_number;
+    }
+    return null;
+  };
+
+  // ---------- new available contracts date range filter ----------
+  const [contractDateRange, setContractDateRange] = useState(null);
+
+  // ---------- sales contract edit modal state (full form, mirrors SalesSouda.jsx) ----------
+  const [isContractEditModalOpen, setIsContractEditModalOpen] = useState(false);
+  const [contractEditingRecord, setContractEditingRecord] = useState(null);
+  const [contractSubmitting, setContractSubmitting] = useState(false);
+  const [contractForm] = Form.useForm();
+  const [editItemDropdownIndex, setEditItemDropdownIndex] = useState(null);
+
+  // lookups needed by the full sales-contract edit form
+  const [customers, setCustomers] = useState([]);
+  const [brokers, setBrokers] = useState([]);
+  const [plants, setPlants] = useState([]);
+  const [vendorProductsMap, setVendorProductsMap] = useState({});
+  const [selectedPlantId, setSelectedPlantId] = useState(null);
+  const [passingWeights, setPassingWeights] = useState([]);
+  const selectedFY = useSelectedFinancialYear();
+
+  // refs used inside the ported ItemsTable (item select / qty / contract rate navigation)
+  const itemRefs = useRef({});
+  const qtyRefs = useRef({});
+  const contractRateRefs = useRef({});
+  const contractDateRef = useRef(null);
+  const validFromRef = useRef(null);
+  const validToRef = useRef(null);
+
+  // ---------- transport assignment modal state ----------
+  const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const [selectedContractForAssign, setSelectedContractForAssign] =
+    useState(null);
+  const [assignSubmitting, setAssignSubmitting] = useState(false);
+  const [transporters, setTransporters] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [assignForm] = Form.useForm();
+
+  // ---------- whatsapp send modal state ----------
+  const [isWhatsappModalOpen, setIsWhatsappModalOpen] = useState(false);
+  const [selectedContractForWhatsapp, setSelectedContractForWhatsapp] =
+    useState(null);
+  const [whatsappSubmitting, setWhatsappSubmitting] = useState(false);
+  const [whatsappGroups, setWhatsappGroups] = useState([]);
+  const [whatsappForm] = Form.useForm();
+
+  // purchase order created date (for backdated / legacy entries)
+  const [poCreatedDate, setPoCreatedDate] = useState(dayjs());
+  const [isConfirmDateModalOpen, setIsConfirmDateModalOpen] = useState(false);
+
+  // ---------------------------------------------------------------
+  const [isPoContractsModalOpen, setIsPoContractsModalOpen] = useState(false);
+  const [selectedPoForContracts, setSelectedPoForContracts] = useState(null);
+  const [modalContracts, setModalContracts] = useState([]);
+  const [releasedContractIds, setReleasedContractIds] = useState(new Set());
+  const [placedContractIds, setPlacedContractIds] = useState(new Set());
+  const [poContractsLoading, setPoContractsLoading] = useState(false);
+  const [isContractReadOnly, setIsContractReadOnly] = useState(false);
   useEffect(() => {
-  fetchPurchaseOrder();
-  fetchSoudaNoOptions();
-  
-}, []);
-
-const fetchPurchaseOrder = async () => {
-  try {
-    setLoading(true);
-
-    const res = await getPurchaseOrder();
-
-    // adjust if API response is wrapped (res.data)
-    const list = res?.data || res;
-
-const formattedData = list.map((item, index) => ({
-  key: item.id || index + 1,
-  contract: item.contract,
-  plant_name: item.plant_name,
-  order_number: item.order_number,
-  vendor_name: item.vendor_name,
-  total_qty_all_items: item.total_qty_all_items || 0,
-  grand_total: item.grand_total || item.total_amount || 0,  // 🔥 ADD THIS
-  status: item.status || "Pending",
-}));
-
-
-
-   setData(formattedData.reverse());
-   
-
-  } catch (error) {
-    console.error("Failed to fetch purchase orders", error);
-    message.error("Failed to load purchase indents");
-  } finally {
-    setLoading(false);
-    
-  }
-};
-const round2 = (num) => Number((num || 0).toFixed(2));
-
-const fetchSoudaNoOptions = async () => {
-  try {
-    const res = await getPurchaseContract();
-    const list = res?.data || res;
-    setSoudaContracts(list);
-    console.log("Souda API Response:", list);
-
-  } catch (err) {
-    message.error("Failed to load souda numbers");
-  }
-};
-
-
-
-const handleSearch = (value) => {
-  setSearchText(value);
-
-  if (!value) {
     fetchPurchaseOrder();
-    return;
-  }
+  }, []);
 
-  const filtered = data.filter((item) =>
-    JSON.stringify(item).toLowerCase().includes(value.toLowerCase())
-  );
+  // lookups for the full sales-contract edit form
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getCustomersByOrganisation();
+        setCustomers(res || []);
+      } catch (err) {
+        console.error("Failed to fetch customers", err);
+      }
+    })();
+  }, []);
 
-  setData(filtered);
-};
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getAllBrokerName();
+        setBrokers(res || []);
+      } catch (err) {
+        console.error("Failed to fetch brokers", err);
+      }
+    })();
+  }, []);
 
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getAllPlantsName();
+        setPlants(res || []);
+      } catch (err) {
+        console.error("Failed to fetch plants", err);
+      }
+    })();
+  }, []);
 
-const handleSoudaSelect = async (contractId, formInstance, existingItems = []) => {
-  if (!contractId) return;
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await getAllPassingWeight();
+        const list = res?.data || res || [];
 
-  try {
-    const res = await getSoudaByContractId(contractId);
-    const data = res?.data || res;
+        // API returns values like "27 TON" — extract numeric part
+        const uniqueWeights = [
+          ...new Set(
+            list
+              .map((item) => {
+                if (item === null || item === undefined || item === "")
+                  return null;
+                const match = String(item).match(/[\d.]+/);
+                if (!match) return null;
+                const num = Number(match[0]);
+                return Number.isNaN(num) ? null : String(num);
+              })
+              .filter(Boolean),
+          ),
+        ].sort((a, b) => Number(a) - Number(b));
 
-    setContractItems(data.items || []);
+        setPassingWeights(uniqueWeights);
+      } catch (error) {
+        console.error("Failed to fetch passing weights:", error);
+        setPassingWeights([]);
+      }
+    })();
+  }, []);
 
-    // Merge existing items if provided
-    const itemsToSet = existingItems.length
-      ? existingItems.map(it => ({
-          ...it,
-          uom: it.uom_details?.unit_name || it.uom, // ensure uom
-        }))
-      : [];
+  // ---------------------------------------------------------------
+  // Purchase order list
+  // ---------------------------------------------------------------
+  const fetchPurchaseOrder = async () => {
+    try {
+      setLoading(true);
+      const res = await getPurchaseSalesContractOrders();
+      const list = res?.data || res || [];
 
-    formInstance.setFieldsValue({
-      vendor: data.vendor,
-      vendorName: data.vendor_name,
-      plantName: data.plant_name,
-      deliveryAddress: data.delivery_address,
-      items: itemsToSet, // ✅ keep existing items
-    });
+      const formatted = list.map((item, index) => {
+        const contractDetails =
+          item.sale_contract_details ||
+          item.sales_contract_details ||
+          item.sale_contracts_details ||
+          [];
 
-  } catch (err) {
-    message.error("Failed to load souda details");
-  }
-};
+        const totalQty = contractDetails.reduce((sum, c) => {
+          const items = c.items || [];
+          const qty =
+            items.length > 0
+              ? items.reduce((s, it) => s + Number(it.gross_qty || 0), 0)
+              : Number(c.total_qty ?? c.quantity ?? 0);
+          return sum + qty;
+        }, 0);
 
+        const totalGrossWeight = contractDetails.reduce((sum, c) => {
+          const items = c.items || [];
+          const weight =
+            items.length > 0
+              ? items.reduce(
+                  (s, it) =>
+                    s +
+                    Number(it.total_net_wt_in_ton || it.totalnetWtinTon || 0),
+                  0,
+                )
+              : Number(c.total_net_weight ?? c.grossWeightTon ?? 0);
+          return sum + weight;
+        }, 0);
 
+        const totalPOValue = contractDetails.reduce((sum, c) => {
+          const val = Number(
+            c.grand_total || c.total_amount || c.totalAmount || 0,
+          );
+          return sum + val;
+        }, 0);
 
+        return {
+          key: item.id || index + 1,
+          id: item.id,
+          order_number: item.order_number || item.order_no || item.id,
+          order_date: item.order_date,
+          created_date: item.created_date,
+          plant_name: item.plant_name || contractDetails[0]?.plant_name || "-",
+          // No true "vendor/supplier" field is returned by this API — each
+          // purchase order links to sale contracts made with a customer, so
+          // we surface that customer name here instead.
+          vendor_name:
+            item.customer_business_name ||
+            contractDetails[0]?.customer_business_name ||
+            "-",
+          sales_contracts: contractDetails,
+          contract_count:
+            contractDetails.length || (item.sale_contracts || []).length,
+          total_qty_all_items: totalQty,
+          total_indent_qty: totalQty,
+          total_gross_weight_indent: item.total_gross_weight_indent || totalGrossWeight,
+          total_purchase_order_value_indent: item.total_purchase_order_value_indent || totalPOValue,
+          grand_total: item.total_purchase_order_value_indent || totalPOValue,
+          status: item.status || "Fresh",
+          number_of_vehicles: item.number_of_vehicles,
+          number_of_vehicle: item.number_of_vehicle,
+          total_no_of_vehicles_placed: item.total_no_of_vehicles_placed ?? item.total_no_of_vehicle_placed ?? item.total_vehicles_placed ?? 0,
+          total_gross_weight_placed: item.total_gross_weight_placed ?? 0,
+          total_purchase_order_value_placed: item.total_purchase_order_value_placed ?? item.total_po_value_placed ?? 0,
+        };
+      });
 
+      setData(formatted);
+    } catch (error) {
+      console.error("Failed to fetch purchase orders", error);
+      message.error("Failed to load purchase indents");
+    } finally {
+      setLoading(false);
+    }
+  };
 
- const recalcAll = (formInstance) => {
-  if (!formInstance) return;
+  const handleSearch = (value) => {
+    setSearchText(value);
+    if (!value) {
+      fetchPurchaseOrder();
+      return;
+    }
+    const filtered = data.filter((item) =>
+      JSON.stringify(item).toLowerCase().includes(value.toLowerCase()),
+    );
+    setData(filtered);
+  };
 
-  const values = formInstance.getFieldsValue(true);
-  const items = values.items || [];
+  const handleExport = async () => {
+    try {
+      const res = await getPurchaseSalesContractOrders();
+      const list = res?.data || res || [];
+      const exportRows = [];
 
-  let totalIndentQty = 0;
-  let taxableAmount = 0;
+      for (const order of list) {
+        const detailRes = await getPurchaseSalesContractOrderById(
+          order.id || order.key,
+        );
+        const detail = detailRes?.data || detailRes;
 
-  const updatedItems = items.map((item) => {
-    const qty = Number(item?.qty || 0);
-    const freeQty = Number(item?.freeQty || 0);
-    const rate = Number(item?.rate || 0);
-    const discountPercent = Number(item?.discountPercent || 0);
+        const contracts =
+          detail.sales_contracts_details ||
+          detail.contracts ||
+          detail.sale_contracts ||
+          [];
 
-    const totalQty = qty + freeQty;
-    const grossAmount = round2(qty * rate);
-    const discountAmt = round2((grossAmount * discountPercent) / 100);
-    const itemTaxable = round2(grossAmount - discountAmt);
+        if (contracts.length) {
+          contracts.forEach((c) => {
+            exportRows.push({
+              "Order No": detail.order_number || detail.id,
+              "Plant Name": detail.plant_name,
+              "Supplier Name": detail.vendor_name,
+              Status: detail.status,
+              "Sale Contract No":
+                c.sale_contract_number ||
+                c.saleContractNumber ||
+                c.contract_number ||
+                c,
+              Customer: c.customer_business_name || c.customer || "-",
+              Broker: c.broker_name || c.brokerName || "-",
+              "Contract Valid From": c.from_date || c.startDate,
+              "Contract Valid To": c.to_date || c.endDate,
+              "Total Qty (All Contracts)": detail.total_qty_all_items,
+              "Total Amount (₹)": detail.grand_total || detail.total_amount,
+            });
+          });
+        } else {
+          exportRows.push({
+            "Order No": detail.order_number || detail.id,
+            "Plant Name": detail.plant_name,
+            "Supplier Name": detail.vendor_name,
+            Status: detail.status,
+            "Total Qty (All Contracts)": detail.total_qty_all_items,
+            "Total Amount (₹)": detail.grand_total || detail.total_amount,
+          });
+        }
+      }
 
-    totalIndentQty += totalQty;
-    taxableAmount += itemTaxable;
+      exportToExcel(
+        exportRows,
+        "All_Purchase_Indent_Details",
+        "PurchaseIndent",
+      );
+    } catch (error) {
+      console.error("Export failed:", error);
+      message.error("Export failed");
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // Map a sales contract API record → row shape for the contracts table
+  // (used for the checkbox-selectable list inside Add/Edit Purchase Order)
+  // ---------------------------------------------------------------
+  const mapContractRecord = (contract, index) => {
+    const items = contract.items || [];
+    const hasItems = items.length > 0;
+
+    const quantity = hasItems
+      ? items.reduce((sum, item) => sum + Number(item.gross_qty || 0), 0)
+      : Number(contract.total_qty ?? contract.quantity ?? 0);
+
+    const grossWeightTon = hasItems
+      ? items.reduce(
+          (sum, item) =>
+            sum + Number(item.total_net_wt_in_ton || item.totalnetWtinTon || 0),
+          0,
+        )
+      : Number(contract.total_net_weight ?? contract.grossWeightTon ?? 0);
 
     return {
-      ...item,
-      totalQty,
-      grossAmount,
-      discountAmt,
+      // Real API gives two different ids on this record: `id` is the
+      // junction/link row, `sale_contract_id` is the actual contract —
+      // sale_contract_id must win, or downstream calls (download/assign/
+      // whatsapp/edit) hit the wrong record.
+      key: contract.contract_id || contract.sale_contract_id || contract.id || index + 1,
+      id: contract.contract_id || contract.sale_contract_id || contract.id,
+      sale_contract_id: contract.sale_contract_id,
+      contract_id: contract.contract_id,
+      saleContractNumber:
+        contract.sale_contract_number || contract.contract_number || "-",
+      customer:
+        contract.customer_business_name ||
+        contract.customer_name ||
+        contract.customer ||
+        "-",
+      location: contract.location || "-",
+      plantName: contract.plant_name || "-",
+      brokerName: contract.broker_name || "-",
+      contractDate:
+        contract.created_at || contract.contract_date || contract.created_date,
+      startDate: contract.from_date || contract.start_date,
+      endDate: contract.to_date || contract.end_date,
+      extendedUpto: contract.extended_upto,
+      quantity,
+      grossWeightTon,
+      status: contract.status || "Approved",
+      grandTotal:
+        contract.grand_total || contract.total_amount || contract.totalAmount,
+      link_status: contract.link_status || contract.linkStatus || "Active",
+      is_placed: Boolean(
+        contract.is_placed ||
+        contract.isPlaced ||
+        contract.placed ||
+        contract.vehicle ||
+        contract.transporter ||
+        contract.driver ||
+        (contract.placement_status &&
+          contract.placement_status.toLowerCase() === "placed") ||
+        (contract.status &&
+          contract.status.toLowerCase() === "placed")
+      ),
+      transporter: contract.transporter || contract.transporter_name || null,
+      vehicle: contract.vehicle || contract.vehicle_number || null,
+      driver: contract.driver || contract.driver_name || null,
+      vehicle_serial_number: contract.vehicle_serial_number,
+      placement_status: contract.placement_status,
+      rawContract: contract,
     };
-  });
+  };
 
-  taxableAmount = round2(taxableAmount);
+  const getContractRowClassName = (record) => {
+    const cId = record.id || record.key;
+    const isReleased =
+      releasedContractIds.has(cId) ||
+      (record.sale_contract_id &&
+        releasedContractIds.has(record.sale_contract_id)) ||
+      (record.contract_id &&
+        releasedContractIds.has(record.contract_id)) ||
+      record.link_status === "Removed" ||
+      record.link_status?.toLowerCase() === "removed" ||
+      record.status === "Released" ||
+      record.status?.toLowerCase() === "released";
 
-  const sgstPercent = Number(values.sgstPercent || 0);
-  const cgstPercent = Number(values.cgstPercent || 0);
-  const igstPercent = Number(values.igstPercent || 0);
-  const tcsAmt = Number(values.tcsAmt || 0);
+    if (isReleased) {
+      return "contract-row-released !bg-red-100 hover:!bg-red-200";
+    }
 
-  const sgst = round2((taxableAmount * sgstPercent) / 100);
-  const cgst = round2((taxableAmount * cgstPercent) / 100);
-  const igst = round2((taxableAmount * igstPercent) / 100);
+    const isPlaced =
+      placedContractIds.has(cId) ||
+      (record.sale_contract_id &&
+        placedContractIds.has(record.sale_contract_id)) ||
+      (record.contract_id &&
+        placedContractIds.has(record.contract_id)) ||
+      Boolean(
+        record.is_placed ||
+        record.isPlaced ||
+        record.placed ||
+        record.vehicle ||
+        record.transporter ||
+        record.driver ||
+        (record.placement_status &&
+          record.placement_status.toLowerCase() === "placed") ||
+        (record.status &&
+          record.status.toLowerCase() === "placed") ||
+        record.status === "TransportAssign"
+      );
 
-  const totalGST = round2(sgst + cgst + igst);
-  const totalAmt = round2(taxableAmount + totalGST + tcsAmt);
+    if (isPlaced) {
+      return "contract-row-placed !bg-green-100 hover:!bg-green-200";
+    }
 
-  formInstance.setFieldsValue({
-    items: updatedItems,
-    totalQty: totalIndentQty,
-    sgst,
-    cgst,
-    igst,
-    totalGST,
-    tcsAmt: round2(tcsAmt),
-    totalAmt,
-  });
-};
+    return "cursor-pointer";
+  };
 
+  // ---------------------------------------------------------------
+  // Map full contract detail → the full edit-form shape (mirrors
+  // SalesSouda.jsx's mapContractToForm exactly, so the same PUT payload
+  // builder can be reused for double-click edits from this page).
+  // ---------------------------------------------------------------
+  const mapContractToForm = (contract) => {
+    const calculatedTotalQty = (contract.items || []).reduce(
+      (sum, item) =>
+        sum + Number(item.net_qty || 0) + Number(item.free_qty || 0),
+      0,
+    );
 
-const handleExport = async () => {
-  try {
-    const res = await getPurchaseOrder();
-    const list = res?.data || res;
+    const calculatedTotalWeightTon = (contract.items || []).reduce(
+      (sum, item) => sum + Number(item.total_net_wt_in_ton || 0),
+      0,
+    );
 
-    const exportRows = [];
+    return {
+      key: contract.sale_contract_id,
+      saleContractNumber: contract.sale_contract_number,
+      customer: contract.customer_business_name,
+      customerId: contract.customer_business_id || contract.customer_id,
+      customerEmail: contract.customer_email,
+      customerMobile: contract.customer_mobile,
+      customerAddress: contract.location || "",
 
-    for (const order of list) {
-      // get full details for each order
-      const detailRes = await getPurchaseOrderById(order.id || order.key);
-      const data = detailRes?.data || detailRes;
+      status: contract.status,
 
-      data.items?.forEach((item) => {
-        exportRows.push({
-          "Order No": data.order_number,
-          "Plant Name": data.plant_name,
-          "Vendor Name": data.vendor_name,
+      location: contract.location || "",
+      plantId: contract.plant_id || "",
+      plantName: contract.plant_name || "",
+      brokerId: contract.broker_id || null,
+      brokerName: contract.broker_id
+        ? {
+            value: contract.broker_id,
+            label: (contract.broker_name || "").split(" ")[0] || "Direct",
+          }
+        : { value: "direct", label: "Direct" },
 
-          "Order Date": data.order_date,
-          "Expected Receiving Date": data.expected_receiving_date,
-          "Status": data.status,
-          "Delivery Address": data.delivery_address,
+      soudaDate: parseApiDate(contract.created_date),
+      startDate: parseApiDate(contract.from_date),
+      endDate: parseApiDate(contract.to_date),
+      contratGrossWeight:
+        contract.contrat_gross_weight !== null &&
+        contract.contrat_gross_weight !== undefined
+          ? String(contract.contrat_gross_weight)
+          : "loose",
 
-          "Item Name": item.item_name,
-          "Item Code": item.hsn_code,
-          "Qty": item.qty,
-          "Free Qty": item.free_qty,
-          "Total Qty": Number(item.qty || 0) + Number(item.free_qty || 0),
-          "UOM": item.uom_details?.unit_name,
-          "Rate": item.rate,
-          "Discount %": item.discount_percent,
-          "Discount Amt": item.discount_amount,
-          "Gross Amount": item.gross_amount,
-          "Gross Weight": item.gross_weight,
+      items: (contract.items || []).map((it, idx) => ({
+        lineKey: it.id || idx + 1,
+        vendorId: it.company_group_id,
+        vendorName: it.company_group_name,
+        item: it.product?.product_id,
+        itemName: it.product?.product_name,
+        itemCode: it.hsn_code,
+        uom: it.uom?.unit_name || "",
 
-          "Total Qty (All Items)": data.total_qty_all_items,
-          "SGST %": data.sgst,
-          "CGST %": data.cgst,
-          "IGST %": data.igst,
-          "Total GST (₹)": data.total_gst_amount,
-          "TCS Amt (₹)": data.tcs_amount,
-          "Total Amount (₹)": data.grand_total || data.total_amount,
+        qty: Number(it.net_qty || 0),
+        freeQty: Number(it.free_qty || 0),
+        totalQty: Number(it.gross_qty || 0),
+
+        contractRate: Number(it.contract_rate || it.contractRate || 0),
+        rate: Number(it.mrp || 0),
+        weightTon: Number(it.total_net_wt_in_ton || it.totalnetWtinTon || 0),
+        gstPercent: Number(
+          it.product?.gst_percentage || it.gst_percentage || 0,
+        ),
+        gstAmount: Number(it.gst_amount || it.gstAmount || 0),
+        amount: Number(it.line_total || 0),
+        roundOff: Number(it.roundoff || 0),
+        totalAmount: Number(it.gross_amount || it.GrossAmount || 0),
+
+        discountPercent: Number(it.discount_percent || 0),
+        discountAmt: Number(it.discount_amount || 0),
+        grossWt: Number(it.gross_weight || it.product?.gross_weight || 0),
+      })),
+
+      orderTaxAndTotals: {
+        sgstPercent: Number(contract.sgst || 0),
+        cgstPercent: Number(contract.cgst || 0),
+        igstPercent: Number(contract.igst || 0),
+        tcsAmt: Number(contract.tcs_amount || 0),
+
+        totalGST: Number(
+          contract.total_gst_amount || contract.totalGSTAmount || 0,
+        ),
+        grossAmountTotal: Number(
+          contract.total_amount || contract.totalAmount || 0,
+        ),
+        grandTotal: Number(
+          contract.grand_total || contract.totalGrossAmount || 0,
+        ),
+      },
+
+      orderTotals: {
+        totalQty: calculatedTotalQty,
+
+        totalWeightTon:
+          calculatedTotalWeightTon || Number(contract.total_net_weight || 0),
+
+        totalAmount: Number(contract.total_amount || contract.totalAmount || 0),
+
+        totalGSTAmount: Number(
+          contract.total_gst_amount || contract.totalGSTAmount || 0,
+        ),
+
+        grossAmount: Number(
+          contract.grand_total || contract.totalGrossAmount || 0,
+        ),
+      },
+    };
+  };
+
+  // ---------------------------------------------------------------
+  // Live totals recalculation for the sales-contract edit form
+  // (mirrors SalesSouda.jsx's computeFromFormValues exactly)
+  // ---------------------------------------------------------------
+  const computeFromFormValues = (values) => {
+    const items = (values.items || []).map((it, idx) => ({
+      ...it,
+      lineKey: it.lineKey || idx + 1,
+    }));
+
+    const qtyTotal = items.reduce((s, it) => s + Number(it.qty || 0), 0);
+    const freeQtyTotal = items.reduce(
+      (s, it) => s + Number(it.freeQty || 0),
+      0,
+    );
+    const totalQty = qtyTotal + freeQtyTotal;
+
+    const totalWeightTon = items.reduce(
+      (s, it) => s + Number(it.weightTon || 0),
+      0,
+    );
+    const totalAmount = items.reduce((s, it) => s + Number(it.amount || 0), 0);
+    const totalGSTAmount = items.reduce(
+      (s, it) => s + Number(it.gstAmount || 0),
+      0,
+    );
+    const grossAmountTotal = items.reduce(
+      (s, it) => s + Number(it.totalAmount || 0),
+      0,
+    );
+
+    const sgstPercent = Number(values.orderTaxAndTotals?.sgstPercent || 0);
+    const cgstPercent = Number(values.orderTaxAndTotals?.cgstPercent || 0);
+    const igstPercent = Number(values.orderTaxAndTotals?.igstPercent || 0);
+    const tcsAmt = Number(values.orderTaxAndTotals?.tcsAmt || 0);
+
+    const grandTotal = grossAmountTotal + tcsAmt;
+
+    return {
+      items,
+      orderTaxAndTotals: {
+        sgstPercent,
+        cgstPercent,
+        igstPercent,
+        tcsAmt,
+        grossAmountTotal,
+        totalGST: totalGSTAmount,
+        grandTotal,
+      },
+      orderTotals: {
+        qtyTotal,
+        freeQtyTotal,
+        totalQty,
+        totalWeightTon,
+        totalAmount,
+        totalGSTAmount,
+        grossAmount: grossAmountTotal,
+      },
+    };
+  };
+
+  const handleContractEditValuesChange = (_changed, allValues) => {
+    const latestValues = contractForm.getFieldsValue(true);
+    const computed = computeFromFormValues({
+      ...allValues,
+      ...latestValues,
+      items: latestValues.items || allValues.items,
+      orderTaxAndTotals:
+        latestValues.orderTaxAndTotals || allValues.orderTaxAndTotals,
+    });
+
+    contractForm.setFieldsValue({
+      orderTaxAndTotals: {
+        ...(latestValues.orderTaxAndTotals || allValues.orderTaxAndTotals),
+        ...computed.orderTaxAndTotals,
+      },
+      orderTotals: computed.orderTotals,
+    });
+  };
+
+  const validateContractGrossWeight = (contractGrossWeight, totalWeightTon) => {
+    if (
+      contractGrossWeight === undefined ||
+      contractGrossWeight === null ||
+      contractGrossWeight === ""
+    ) {
+      return {
+        valid: false,
+        message: "Please select Passing Weight.",
+      };
+    }
+
+    if (String(contractGrossWeight).toLowerCase() === "loose") {
+      return {
+        valid: true,
+        message: "",
+      };
+    }
+
+    const selectedWeight = Number(
+      String(contractGrossWeight).match(/[\d.]+/)?.[0],
+    );
+    const actualWeight = Number(totalWeightTon || 0);
+
+    if (Number.isNaN(selectedWeight) || selectedWeight <= 0) {
+      return {
+        valid: false,
+        message: "Invalid Passing Weight.",
+      };
+    }
+
+    const maxAllowedWeight = selectedWeight * 1.05;
+
+    if (actualWeight < selectedWeight) {
+      return {
+        valid: false,
+        message: `Passing Weight cannot be less than ${selectedWeight.toFixed(3)} Ton. Current Gross Weight is ${actualWeight.toFixed(3)} Ton.`,
+      };
+    }
+
+    if (actualWeight > maxAllowedWeight) {
+      return {
+        valid: false,
+        message: `Passing Weight cannot exceed ${maxAllowedWeight.toFixed(3)} Ton (5% tolerance). Current Gross Weight is ${actualWeight.toFixed(3)} Ton.`,
+      };
+    }
+
+    return {
+      valid: true,
+      message: "",
+    };
+  };
+
+  // ---------------------------------------------------------------
+  // Fetch selectable sale contracts: same list API used on the Sales
+  // Contract page, filtered client-side to Approved + optional date range.
+  // ---------------------------------------------------------------
+  const fetchAvailableContracts = async (range = null) => {
+    try {
+      setContractsLoading(true);
+
+      const res = await getunusedSaleContractGroup();
+      const list = res?.data || res || [];
+
+      console.log("All Sale Contracts:", list);
+
+      let currentRange = range;
+
+      // Default range = oldest Valid From -> Today
+      if (!currentRange && list.length > 0) {
+        const validFromDates = list
+          .map((c) => parseApiDate(c.from_date))
+          .filter((date) => date && date.isValid());
+
+        if (validFromDates.length > 0) {
+          const oldestDate = validFromDates.reduce((oldest, current) =>
+            current.isBefore(oldest) ? current : oldest,
+          );
+
+          currentRange = [oldestDate.startOf("day"), dayjs().endOf("day")];
+
+          setContractDateRange(currentRange);
+        }
+      }
+
+      const startDate = currentRange?.[0]?.startOf("day");
+      const endDate = currentRange?.[1]?.endOf("day");
+
+      // Approved + selected date-range filter on valid from / valid to basis
+      const approved = list.filter((c) => {
+        const isApproved = c.status?.toLowerCase() === "approved";
+        if (!isApproved) return false;
+
+        const contractStart = parseApiDate(c.from_date)?.startOf("day");
+        const contractEnd =
+          parseApiDate(c.to_date)?.endOf("day") || contractStart;
+
+        if (!contractStart || !contractStart.isValid()) {
+          return false;
+        }
+
+        let isMatch = true;
+        if (startDate && startDate.isValid()) {
+          isMatch =
+            isMatch &&
+            (contractStart.isAfter(startDate) ||
+              contractStart.isSame(startDate, "day"));
+        }
+        if (endDate && endDate.isValid()) {
+          isMatch =
+            isMatch &&
+            (contractEnd.isBefore(endDate) ||
+              contractEnd.isSame(endDate, "day"));
+        }
+
+        return isMatch;
+      });
+
+      console.log("Approved Filtered Contracts:", approved);
+
+      const formatted = approved.map(mapContractRecord);
+
+      setAvailableContracts(formatted);
+
+      return formatted;
+    } catch (err) {
+      console.error("Failed to load sale contracts:", err);
+      message.error("Failed to load available sale contracts");
+      return [];
+    } finally {
+      setContractsLoading(false);
+    }
+  };
+
+  // Reactively fetch when dates or mode change
+  // useEffect(() => {
+  //   if (modalMode === "add" || modalMode === "edit") {
+  //     fetchAvailableContracts();
+  //   }
+  // }, [contractDateRange, modalMode]);
+
+  // ---------------------------------------------------------------
+  // Modal open/close
+  // ---------------------------------------------------------------
+  const closeModal = () => {
+    setModalMode(null);
+    setSelectedRecord(null);
+    setSelectedRowKeys([]);
+    setAvailableContracts([]);
+    setContractSearch("");
+    setIsConfirmDateModalOpen(false);
+  };
+
+  const openAddModal = async () => {
+    setModalMode("add");
+    setSelectedRecord(null);
+    setSelectedRowKeys([]);
+    setStatusValue("Fresh");
+    setPoVehicleCount(null);
+    setContractSearch("");
+    setContractDateRange(null);
+    setPoCreatedDate(dayjs());
+    await fetchAvailableContracts(null);
+  };
+
+  const openViewModal = async (record) => {
+    try {
+      setLoading(true);
+      const [res, placementRes] = await Promise.allSettled([
+        getPurchaseSalesContractOrderById(record.id || record.key),
+        getVehiclePlacements(),
+      ]);
+      const detail =
+        res.status === "fulfilled" ? res.value?.data || res.value : null;
+      if (!detail) {
+        throw new Error("Failed to load purchase order details");
+      }
+      setSelectedRecord(detail);
+
+      const placementsList =
+        placementRes.status === "fulfilled"
+          ? Array.isArray(placementRes.value)
+            ? placementRes.value
+            : placementRes.value?.data || []
+          : [];
+
+      const placedSet = new Set();
+      placementsList.forEach((p) => {
+        const isPlPlaced = Boolean(
+          p.is_placed ||
+            p.vehicle ||
+            p.transporter ||
+            p.driver ||
+            (p.placement_status &&
+              p.placement_status.toLowerCase() === "placed") ||
+            (p.status && p.status.toLowerCase() === "placed"),
+        );
+        if (isPlPlaced) {
+          if (p.sale_contract) placedSet.add(p.sale_contract);
+          if (p.sale_contract_id) placedSet.add(p.sale_contract_id);
+          if (p.id) placedSet.add(p.id);
+        }
+      });
+      setPlacedContractIds(placedSet);
+      setModalMode("view");
+    } catch (err) {
+      console.error(err);
+      message.error("Failed to load purchase order details");
+    } finally {
+      setLoading(false);
+    }
+  };
+  const openPoContractsModal = async (record) => {
+    try {
+      setPoContractsLoading(true);
+      setIsPoContractsModalOpen(true);
+      setReleasedContractIds(new Set());
+      setPlacedContractIds(new Set());
+      setModalContracts([]);
+
+      const [res, placementRes] = await Promise.allSettled([
+        getPurchaseSalesContractOrderById(record.id || record.key),
+        getVehiclePlacements(),
+      ]);
+
+      const detail =
+        res.status === "fulfilled" ? res.value?.data || res.value : null;
+      if (!detail) {
+        throw new Error("Failed to load purchase order details");
+      }
+      setSelectedPoForContracts(detail);
+
+      const linkedContracts =
+        detail.sale_contract_details ||
+        detail.sales_contract_details ||
+        detail.sale_contracts_details ||
+        detail.sales_contracts ||
+        detail.sale_contracts ||
+        [];
+      setModalContracts(linkedContracts);
+
+      const placementsList =
+        placementRes.status === "fulfilled"
+          ? Array.isArray(placementRes.value)
+            ? placementRes.value
+            : placementRes.value?.data || []
+          : [];
+
+      const placedSet = new Set();
+      placementsList.forEach((p) => {
+        const isPlPlaced = Boolean(
+          p.is_placed ||
+            p.vehicle ||
+            p.transporter ||
+            p.driver ||
+            (p.placement_status &&
+              p.placement_status.toLowerCase() === "placed") ||
+            (p.status && p.status.toLowerCase() === "placed"),
+        );
+        if (isPlPlaced) {
+          if (p.sale_contract) placedSet.add(p.sale_contract);
+          if (p.sale_contract_id) placedSet.add(p.sale_contract_id);
+          if (p.id) placedSet.add(p.id);
+        }
+      });
+      setPlacedContractIds(placedSet);
+
+      const serials = {};
+      linkedContracts.forEach((c) => {
+        const cId = c.contract_id || c.sale_contract_id || c.id;
+        const val = getVehicleSerialNumber(cId, detail);
+        serials[cId] = val !== null && val !== undefined ? val : "";
+      });
+      setContractSerialNumbers(serials);
+    } catch (err) {
+      console.error(err);
+      message.error("Failed to load purchase order details");
+      setIsPoContractsModalOpen(false);
+    } finally {
+      setPoContractsLoading(false);
+    }
+  };
+
+  const getPoContractsColumns = () => {
+    return [
+      ...getContractColumns(true),
+      {
+        title: (
+          <span className="text-amber-700 font-semibold">Vehicle Sr. No.</span>
+        ),
+        width: 120,
+        render: (_, record) => {
+          const cId = record.id || record.key;
+          return (
+            <InputNumber
+              min={1}
+              precision={0}
+              placeholder="Sr. No."
+              value={contractSerialNumbers[cId] !== undefined ? contractSerialNumbers[cId] : ""}
+              onChange={(val) => {
+                setContractSerialNumbers((prev) => ({
+                  ...prev,
+                  [cId]: val,
+                }));
+              }}
+              style={{ width: 100 }}
+            />
+          );
+        },
+      },
+      {
+        title: <span className="text-amber-700 font-semibold">Actions</span>,
+        width: 100,
+        render: (_, record) => {
+          const cId = record.id || record.key;
+          const isReleased = releasedContractIds.has(cId);
+          return (
+            <Button
+              danger
+              size="small"
+              icon={<SafetyOutlined />}
+              onClick={() => handleReleaseContract(cId)}
+              disabled={isReleased}
+              className="text-xs"
+            >
+              {isReleased ? "Released" : "Release"}
+            </Button>
+          );
+        },
+      },
+    ];
+  };
+
+  const handleReleaseContract = async (contractId) => {
+    if (!selectedPoForContracts) return;
+
+    try {
+      const allIds = (selectedPoForContracts.sale_contracts || []).map((c) =>
+        typeof c === "object" ? c.contract_id || c.sale_contract_id || c.id : c,
+      );
+
+      if (allIds.length <= 1) {
+        message.warning(
+          "At least one sale contract is required. You cannot release the last contract of a purchase order.",
+        );
+        return;
+      }
+
+      message.loading({
+        content: "Releasing contract...",
+        key: "release_contract",
+      });
+
+      const updatedIds = allIds.filter((id) => id !== contractId);
+
+      const formattedSaleContracts = updatedIds.map((id) => {
+        const srNo = getVehicleSerialNumber(id, selectedPoForContracts);
+        return {
+          contract_id: id,
+          vehicle_serial_number: srNo ? Number(srNo) : null,
+        };
+      });
+
+      await updatePurchaseSalesContractOrder(selectedPoForContracts.id, {
+        sale_contracts: formattedSaleContracts,
+      });
+
+      setReleasedContractIds((prev) => {
+        const next = new Set(prev);
+        next.add(contractId);
+        return next;
+      });
+
+      setSelectedPoForContracts((prev) => ({
+        ...prev,
+        sale_contracts: updatedIds,
+      }));
+
+      message.success({
+        content: "Contract released successfully",
+        key: "release_contract",
+      });
+      fetchPurchaseOrder();
+    } catch (err) {
+      console.error("Release contract error:", err);
+      message.destroy("release_contract");
+
+      const { errorMsg, isContractExpiredOrUnapproved } =
+        extractContractErrorInfo(err, "Failed to release contract");
+
+      // Extract specific contract numbers mentioned in error (e.g. ['HA-26-0043', ...])
+      const rawMatches = errorMsg.match(/['"]([A-Za-z0-9\-_/]+)['"]/g) || [];
+      const extractedNumbers = rawMatches.map((m) =>
+        m.replace(/['"]/g, "").trim(),
+      );
+
+      const poContracts =
+        selectedPoForContracts?.sale_contracts ||
+        selectedPoForContracts?.sale_contract_details ||
+        [];
+      const matchedContract = poContracts.find(
+        (c) =>
+          typeof c === "object" &&
+          (c.contract_id === contractId ||
+            c.sale_contract_id === contractId ||
+            c.id === contractId ||
+            c.sale_contract_number === contractId),
+      );
+
+      const cNum =
+        matchedContract?.sale_contract_number ||
+        matchedContract?.contract_number ||
+        matchedContract?.souda_number ||
+        contractId;
+
+      if (isContractExpiredOrUnapproved) {
+        setExtendSingleModal({
+          open: true,
+          contractId,
+          contractNumber: cNum,
+          customerName:
+            matchedContract?.customer_business_name ||
+            matchedContract?.customer_name ||
+            selectedPoForContracts?.vendor_name ||
+            "",
+          extendedUpto: dayjs().add(1, "month"),
+          blockingContracts: extractedNumbers,
         });
+      } else {
+        message.error({
+          content: errorMsg,
+          duration: 5,
+        });
+      }
+    }
+  };
+
+  const handleExtendAndRelease = async () => {
+    if (!extendSingleModal.extendedUpto) {
+      message.warning("Please select a date to extend the contract.");
+      return;
+    }
+    try {
+      setExtendingLoading(true);
+      const formattedDate = dayjs(extendSingleModal.extendedUpto).format(
+        "YYYY-MM-DD",
+      );
+
+      message.loading({
+        content: `Extending contract ${extendSingleModal.contractNumber}...`,
+        key: "extend_release",
+      });
+
+      // 1. Extend this particular contract
+      await updateSalesContract(extendSingleModal.contractId, {
+        extended_upto: formattedDate,
+        status: "Approved",
+      });
+
+      // 2. Also extend any other blocking contracts on this PO so PO update succeeds
+      if (extendSingleModal.blockingContracts?.length > 0) {
+        for (const num of extendSingleModal.blockingContracts) {
+          try {
+            await updateSalesContract(num, {
+              extended_upto: formattedDate,
+              status: "Approved",
+            });
+          } catch (e) {
+            console.error(`Failed to extend blocking contract ${num}`, e);
+          }
+        }
+      }
+
+      message.success({
+        content: `Contract ${extendSingleModal.contractNumber} extended successfully! Releasing...`,
+        key: "extend_release",
+      });
+
+      const targetId = extendSingleModal.contractId;
+      setExtendSingleModal((prev) => ({ ...prev, open: false }));
+
+      // 3. Retry release
+      if (targetId) {
+        setTimeout(() => {
+          handleReleaseContract(targetId);
+        }, 400);
+      }
+    } catch (err) {
+      console.error("Extend and release error:", err);
+      message.error({
+        content:
+          err?.response?.data?.message ||
+          err?.message ||
+          "Failed to extend contract",
+        key: "extend_release",
+      });
+    } finally {
+      setExtendingLoading(false);
+    }
+  };
+
+  const handleSaveContractVehicles = async () => {
+    if (!selectedPoForContracts) return;
+    try {
+      message.loading({
+        content: "Saving vehicle placements...",
+        key: "save_placement",
+      });
+
+      const list = [];
+      const uniqueSerials = new Set();
+      modalContracts.forEach((c) => {
+        const cId = c.contract_id || c.sale_contract_id || c.id;
+        const srNo = contractSerialNumbers[cId];
+        list.push({
+          contract_id: cId,
+          vehicle_serial_number: srNo ? Number(srNo) : null,
+        });
+        if (srNo) {
+          uniqueSerials.add(Number(srNo));
+        }
+      });
+
+      const uniqueCount = uniqueSerials.size;
+      const finalVehCount = uniqueCount > 0 ? uniqueCount : null;
+
+      await updatePurchaseSalesContractOrder(selectedPoForContracts.id || selectedPoForContracts.key, {
+        sale_contracts: list,
+        number_of_vehicles: finalVehCount,
+        number_of_vehicle: finalVehCount,
+      });
+
+      message.success({
+        content: "Vehicle placements saved successfully!",
+        key: "save_placement",
+      });
+      setIsPoContractsModalOpen(false);
+      fetchPurchaseOrder();
+    } catch (err) {
+      console.error("Save placement error:", err);
+      message.destroy("save_placement");
+
+      const { errorMsg, isContractExpiredOrUnapproved } = extractContractErrorInfo(
+        err,
+        "Failed to save vehicle placements",
+      );
+
+      if (isContractExpiredOrUnapproved) {
+        setReleaseErrorModal({
+          open: true,
+          title: "Contract Expired / Action Required",
+          message: "Your contract is expired, please extend it.",
+          details: errorMsg,
+          isExpired: true,
+        });
+        message.error({
+          content: "Your contract is expired, please extend it.",
+          duration: 5,
+        });
+      } else {
+        setReleaseErrorModal({
+          open: true,
+          title: "Failed to Save Placements",
+          message: "Unable to save vehicle placements due to an error.",
+          details: errorMsg,
+          isExpired: false,
+        });
+        message.error({
+          content: errorMsg,
+          duration: 5,
+        });
+      }
+    }
+  };
+  const openEditModal = async (record) => {
+    try {
+      setLoading(true);
+      const res = await getPurchaseSalesContractOrderById(
+        record.id || record.key,
+      );
+      const detail = res?.data || res;
+      setSelectedRecord(detail);
+      setStatusValue(detail.status || "Fresh");
+      setPoVehicleCount(detail.number_of_vehicles || detail.number_of_vehicle || null);
+      setContractSearch("");
+
+      if (detail.created_date) {
+        setPoCreatedDate(parseApiDate(detail.created_date));
+      } else {
+        setPoCreatedDate(dayjs());
+      }
+
+      const linkedContracts =
+        detail.sale_contract_details ||
+        detail.sales_contract_details ||
+        detail.sale_contracts_details ||
+        detail.sales_contracts_details ||
+        [];
+      const linkedIds = (detail.sale_contracts && detail.sale_contracts.length > 0)
+        ? detail.sale_contracts.map((c) => typeof c === "object" ? c.contract_id || c.sale_contract_id || c.id : c)
+        : linkedContracts.map((c) => typeof c === "object" ? c.contract_id || c.sale_contract_id || c.id : c);
+      setSelectedRowKeys(linkedIds);
+
+      // Fetch available (Approved) contracts, then merge in already-linked ones
+      // even if their status has since changed, so nothing silently disappears.
+      const fetched = await fetchAvailableContracts();
+      const existingIds = new Set(fetched.map((c) => c.id));
+      const merged = [...fetched];
+
+      if (linkedContracts.length) {
+        linkedContracts.forEach((c, idx) => {
+          const cId = c.sale_contract_id || c.id;
+          if (cId && !existingIds.has(cId)) {
+            merged.push(mapContractRecord(c, idx));
+          }
+        });
+      }
+      setAvailableContracts(merged);
+
+      setModalMode("edit");
+    } catch (err) {
+      console.error(err);
+      message.error("Failed to load purchase order");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // Create / Update Purchase Order — sends ONLY the selected sale
+  // contract ids, never the full contract objects.
+  // ---------------------------------------------------------------
+  const handleSubmitSelection = async () => {
+    if (selectedRowKeys.length === 0) {
+      message.warning("Please select at least one sale contract");
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+
+      const formattedSaleContracts = selectedRowKeys.map((key) => {
+        const srNo = getVehicleSerialNumber(key, selectedRecord);
+        return {
+          contract_id: key,
+          vehicle_serial_number: srNo ? Number(srNo) : null,
+        };
+      });
+
+      const payload = {
+        order_date: dayjs().format("YYYY-MM-DD"),
+        created_date: poCreatedDate ? poCreatedDate.format("YYYY-MM-DD") : null,
+        status: modalMode === "edit" ? statusValue : "Fresh",
+        sale_contracts: formattedSaleContracts,
+        number_of_vehicles: poVehicleCount ? Number(poVehicleCount) : null,
+        number_of_vehicle: poVehicleCount ? Number(poVehicleCount) : null,
+      };
+
+      if (modalMode === "edit") {
+        await updatePurchaseSalesContractOrder(selectedRecord.id, payload);
+        message.success("Purchase order updated successfully");
+      } else {
+        await createpurchaseOrder(payload);
+        message.success("Purchase order created successfully");
+      }
+
+      closeModal();
+      fetchPurchaseOrder();
+    } catch (err) {
+      console.error("Purchase order submit error:", err);
+      const { errorMsg, isContractExpiredOrUnapproved } = extractContractErrorInfo(
+        err,
+        "Failed to submit purchase order",
+      );
+
+      if (isContractExpiredOrUnapproved) {
+        setReleaseErrorModal({
+          open: true,
+          title: "Contract Expired / Action Required",
+          message: "Your contract is expired, please extend it.",
+          details: errorMsg,
+          isExpired: true,
+        });
+        message.error({
+          content: "Your contract is expired, please extend it.",
+          duration: 5,
+        });
+      } else {
+        message.error(errorMsg);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenAddVehicleModal = (record) => {
+    setSelectedPoForVehicles(record);
+    setVehicleCountInput(record.number_of_vehicles || record.number_of_vehicle || "");
+    setVehicleModalOpen(true);
+  };
+
+  const handleSaveVehicleCount = async () => {
+    if (!selectedPoForVehicles) return;
+    const poId = selectedPoForVehicles.id || selectedPoForVehicles.key;
+    try {
+      message.loading({
+        content: "Updating number of vehicles...",
+        key: "update_vehicles",
+      });
+      await updatePurchaseSalesContractOrder(poId, {
+        number_of_vehicles: vehicleCountInput ? Number(vehicleCountInput) : null,
+        number_of_vehicle: vehicleCountInput ? Number(vehicleCountInput) : null,
+      });
+      message.success({
+        content: "Number of vehicles updated successfully!",
+        key: "update_vehicles",
+      });
+      setVehicleModalOpen(false);
+      fetchPurchaseOrder();
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to update number of vehicles",
+        key: "update_vehicles",
       });
     }
+  };
 
-    exportToExcel(exportRows, "All_Purchase_Indent_Details", "PurchaseIndent");
+  // ---------------------------------------------------------------
+  // Related contracts actions
+  // ---------------------------------------------------------------
+  const handleDownloadPurchaseOrderPDF = async (record) => {
+    const orderId = record.id || record.key;
+    if (!orderId) {
+      message.error("Purchase order id not found");
+      return;
+    }
+    try {
+      message.loading({
+        content: "Downloading purchase order PDF...",
+        key: "download_po",
+      });
+      await downloadPurchaseOrderPDF(orderId);
+      message.success({
+        content: "Purchase order PDF downloaded!",
+        key: "download_po",
+      });
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to download purchase order PDF",
+        key: "download_po",
+      });
+    }
+  };
 
-  } catch (error) {
-    console.error("Export failed:", error);
-    message.error("Export failed");
-  }
-};
+  const handleSendToPlacement = async (record) => {
+    try {
+      message.loading({
+        content: "Sending to placement...",
+        key: "send_placement",
+      });
+      await updatePurchaseSalesContractOrder(record.id || record.key, {
+        status: "TransportAssign",
+      });
+      message.success({
+        content: "Purchase Order sent to placement successfully!",
+        key: "send_placement",
+      });
+      fetchPurchaseOrder(); // refresh list
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to send to placement",
+        key: "send_placement",
+      });
+    }
+  };
 
-const handleFormSubmit = async (values, type) => {
-  try {
-    const selectedContract = soudaContracts.find(
-      (c) => c.id === values.contract
-    );
+  const handleDownloadContractReport = async (contract) => {
+    const cId = contract.sale_contract_id || contract.id || contract;
+    const cNo =
+      contract.sale_contract_number ||
+      contract.contract_number ||
+      `Contract_${cId}`;
+    try {
+      message.loading({
+        content: `Fetching details for contract ${cNo}...`,
+        key: "download_c",
+      });
+      const detail = await getSalesContractById(cId);
 
-    const taxableAmount =
-      values.items?.reduce((sum, item) => {
-        const gross = Number(item.grossAmount || 0);
-        const discount = Number(item.discountAmt || 0);
-        return sum + (gross - discount);
-      }, 0) || 0;
+      const items = detail.items || [];
+      const exportRows = items.map((it) => ({
+        "Contract No":
+          detail.sale_contract_number || detail.contract_number || cNo,
+        "Customer Name":
+          detail.customer_business_name || detail.customer_name || "-",
+        "Plant Name": detail.plant_name || "-",
+        "Broker Name": detail.broker_name || "-",
+        "Contract Date":
+          detail.created_at || detail.contract_date
+            ? dayjs(detail.created_at || detail.contract_date).format(
+                "DD-MM-YYYY",
+              )
+            : "-",
+        "Valid From":
+          detail.from_date || detail.start_date
+            ? dayjs(detail.from_date || detail.start_date).format("DD-MM-YYYY")
+            : "-",
+        "Valid To":
+          detail.to_date || detail.end_date
+            ? dayjs(detail.to_date || detail.end_date).format("DD-MM-YYYY")
+            : "-",
+        Status: detail.status,
+        Product: it.product_name || "-",
+        Quantity: it.gross_qty || 0,
+        Rate: it.rate || 0,
+        "Line Total": it.line_total || it.total_amount || 0,
+      }));
 
-    const sgst = round2(
-      (taxableAmount * Number(values.sgstPercent || 0)) / 100
-    );
-    const cgst = round2(
-      (taxableAmount * Number(values.cgstPercent || 0)) / 100
-    );
-    const igst = round2(
-      (taxableAmount * Number(values.igstPercent || 0)) / 100
-    );
+      if (exportRows.length === 0) {
+        exportRows.push({
+          "Contract No": detail.sale_contract_number || cNo,
+          "Customer Name": detail.customer_business_name || "-",
+          "Plant Name": detail.plant_name || "-",
+          "Broker Name": detail.broker_name || "-",
+          "Contract Date":
+            detail.created_at || detail.contract_date
+              ? dayjs(detail.created_at || detail.contract_date).format(
+                  "DD-MM-YYYY",
+                )
+              : "-",
+          "Valid From":
+            detail.from_date || detail.start_date
+              ? dayjs(detail.from_date || detail.start_date).format(
+                  "DD-MM-YYYY",
+                )
+              : "-",
+          "Valid To":
+            detail.to_date || detail.end_date
+              ? dayjs(detail.to_date || detail.end_date).format("DD-MM-YYYY")
+              : "-",
+          Status: detail.status,
+          Product: "-",
+          Quantity: 0,
+          Rate: 0,
+          "Line Total": detail.grand_total || detail.total_amount || 0,
+        });
+      }
 
-    const totalGST = round2(sgst + cgst + igst);
-    const totalAmt = round2(
-      taxableAmount + totalGST + Number(values.tcsAmt || 0)
-    );
+      exportToExcel(exportRows, `Contract_Report_${cNo}`, `Contract_${cNo}`);
+      message.success({
+        content: `Contract report ${cNo} downloaded!`,
+        key: "download_c",
+      });
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to download contract report",
+        key: "download_c",
+      });
+    }
+  };
 
-    const payload = {
-      contract: values.contract,
-      vendor: selectedContract?.vendor,
-      souda_no: selectedContract?.contract_number,
+  const handleOpenAssignVehicle = async (contract) => {
+    setSelectedContractForAssign(contract);
+    assignForm.resetFields();
 
-      plant_name: values.plantName || "",
-      plant_display_name: values.plantName || "",
-      delivery_address: values.deliveryAddress || "",
+    try {
+      message.loading({
+        content: "Loading transport and vehicles...",
+        key: "load_assign",
+      });
+      const transRes = await getAllTransport();
+      const vehRes = await getAllVehicles();
 
-      order_date: values.order_date?.format("YYYY-MM-DD"),
-      expected_receiving_date:
-        values.expected_receiving_date?.format("YYYY-MM-DD"),
+      setTransporters(transRes?.data || transRes || []);
+      setVehicles(vehRes?.data || vehRes || []);
 
-      status: values.status || "Fresh",
+      message.destroy("load_assign");
+      setIsAssignModalOpen(true);
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to load transporters or vehicles",
+        key: "load_assign",
+      });
+    }
+  };
 
-      total_qty_all_items: Number(values.totalQty || 0),
+  const handleAssignSubmit = async (values) => {
+    const cId =
+      selectedContractForAssign.sale_contract_id ||
+      selectedContractForAssign.id ||
+      selectedContractForAssign;
+    const cNo =
+      selectedContractForAssign.sale_contract_number ||
+      selectedContractForAssign.contract_number ||
+      `Contract #${cId}`;
 
-      sgst: Number(values.sgstPercent || 0),
-      cgst: Number(values.cgstPercent || 0),
-      igst: Number(values.igstPercent || 0),
+    try {
+      setAssignSubmitting(true);
 
-      total_gst_amount: totalGST,
-      total_amount: totalAmt,
-      grand_total: totalAmt,
+      const selectedTrans = transporters.find(
+        (t) => t.id === values.transporterId,
+      );
+      const selectedVeh = vehicles.find((v) => v.id === values.vehicleId);
 
-      tcs_amount: Number(values.tcsAmt || 0),
+      const payload = {
+        contract: cId,
+        sale_contract: cId,
+        transport: values.transporterId,
+        transport_name:
+          selectedTrans?.registered_name || selectedTrans?.name || "",
+        vehicle: values.vehicleId,
+        vehicle_number:
+          selectedVeh?.vehicle_number || selectedVeh?.number || "",
+      };
 
-      items: values.items.map((it) => ({
-        product: it.product,
-        item_name: it.item,
-        item_code: it.hsn_code,
-        rate: Number(it.rate),
-        qty: Number(it.qty),
-        free_qty: Number(it.freeQty),
-        discount_percent: Number(it.discountPercent),
-        discount_amount: Number(it.discountAmt),
-        gross_amount: Number(it.grossAmount),
-        gross_weight: Number(it.grossWt),
+      await addAssignment(payload);
+      message.success(
+        `Transport vehicle assigned to contract ${cNo} successfully!`,
+      );
+      setIsAssignModalOpen(false);
+    } catch (err) {
+      console.error(err);
+      message.error("Failed to assign transport vehicle");
+    } finally {
+      setAssignSubmitting(false);
+    }
+  };
 
-        uom_details: {
-          type: "base",
-          unit_name: it.uom,
-          factor_to_base: "1",
-        },
-      })),
+  const handleOpenWhatsappModal = async (contract) => {
+    setSelectedContractForWhatsapp(contract);
+    whatsappForm.resetFields();
+
+    const cId = contract.sale_contract_id || contract.id || contract;
+    const cNo =
+      contract.sale_contract_number ||
+      contract.contract_number ||
+      `Contract #${cId}`;
+    const customerName =
+      contract.customer_business_name ||
+      contract.customer_name ||
+      contract.customer ||
+      "-";
+
+    whatsappForm.setFieldsValue({
+      message: `Hello team,\n\nHere is the report for Sales Contract *${cNo}*.\nCustomer: ${customerName}\nStatus: Approved\n\nPlease check.`,
+    });
+
+    try {
+      message.loading({
+        content: "Loading WhatsApp groups...",
+        key: "load_whatsapp",
+      });
+      const groupsRes = await getAllWhatsappGroups();
+      setWhatsappGroups(groupsRes?.data || groupsRes || []);
+      message.destroy("load_whatsapp");
+      setIsWhatsappModalOpen(true);
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to load WhatsApp groups",
+        key: "load_whatsapp",
+      });
+    }
+  };
+
+  const handleWhatsappSubmit = async (values) => {
+    const cId =
+      selectedContractForWhatsapp.sale_contract_id ||
+      selectedContractForWhatsapp.id ||
+      selectedContractForWhatsapp;
+
+    try {
+      setWhatsappSubmitting(true);
+      const selectedGroup = whatsappGroups.find((g) => g.id === values.groupId);
+
+      const payload = {
+        message: values.message,
+        contract: cId,
+      };
+
+      await sendWhatsappMessage(values.groupId, payload);
+      message.success(
+        `Report sent to WhatsApp group "${selectedGroup?.group_name || selectedGroup?.name}" successfully!`,
+      );
+      setIsWhatsappModalOpen(false);
+    } catch (err) {
+      console.error(err);
+      message.error("Failed to send report to WhatsApp group");
+    } finally {
+      setWhatsappSubmitting(false);
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // Sales Contract full edit (double-click a row in the Add/Edit
+  // Purchase Order modal) — same form + same PUT payload as
+  // SalesSouda.jsx's own edit modal.
+  // ---------------------------------------------------------------
+  const openEditSalesContract = async (contractRecord) => {
+    setIsContractReadOnly(false);
+    const cId =
+      contractRecord.sale_contract_id || contractRecord.id || contractRecord;
+    try {
+      message.loading({
+        content: "Loading contract details...",
+        key: "load_contract",
+      });
+      const contract = await getSalesContractById(cId);
+      const mapped = mapContractToForm(contract);
+
+      if (contract.plant_id) {
+        const products = await getProductByplant(contract.plant_id);
+        const productList = Array.isArray(products) ? products : [];
+        const productMap = Object.fromEntries(
+          productList.map((p) => [p.product_id, p]),
+        );
+
+        mapped.items = (mapped.items || []).map((it) => ({
+          ...it,
+          grossWt:
+            Number(it.grossWt || 0) ||
+            Number(productMap[it.item]?.gross_weight || 0),
+        }));
+
+        setSelectedPlantId(contract.plant_id);
+        setVendorProductsMap({
+          [contract.plant_id]: productList,
+        });
+      }
+
+      setContractEditingRecord(mapped);
+      contractForm.setFieldsValue(mapped);
+      setEditItemDropdownIndex(null);
+
+      message.destroy("load_contract");
+      setIsContractEditModalOpen(true);
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to load contract details",
+        key: "load_contract",
+      });
+    }
+  };
+
+  const openReadOnlySalesContract = async (contractRecord) => {
+    setIsContractReadOnly(true);
+    const cId =
+      contractRecord.sale_contract_id || contractRecord.id || contractRecord;
+    try {
+      message.loading({
+        content: "Loading contract details...",
+        key: "load_contract",
+      });
+      const contract = await getSalesContractById(cId);
+      const mapped = mapContractToForm(contract);
+
+      if (contract.plant_id) {
+        const products = await getProductByplant(contract.plant_id);
+        const productList = Array.isArray(products) ? products : [];
+        const productMap = Object.fromEntries(
+          productList.map((p) => [p.product_id, p]),
+        );
+
+        mapped.items = (mapped.items || []).map((it) => ({
+          ...it,
+          grossWt:
+            Number(it.grossWt || 0) ||
+            Number(productMap[it.item]?.gross_weight || 0),
+        }));
+
+        setSelectedPlantId(contract.plant_id);
+        setVendorProductsMap({
+          [contract.plant_id]: productList,
+        });
+      }
+
+      setContractEditingRecord(mapped);
+      contractForm.setFieldsValue(mapped);
+      setEditItemDropdownIndex(null);
+
+      message.destroy("load_contract");
+      setIsContractEditModalOpen(true);
+    } catch (err) {
+      console.error(err);
+      message.error({
+        content: "Failed to load contract details",
+        key: "load_contract",
+      });
+    }
+  };
+
+  const handleEditSalesContractFinish = async (values) => {
+    const round2 = (value) => Number(Number(value || 0).toFixed(2));
+
+    try {
+      setContractSubmitting(true);
+
+      const items = (values.items || [])
+        .filter(
+          (it) =>
+            it?.item &&
+            Number(it?.qty || 0) > 0 &&
+            Number(it?.contractRate || 0) > 0,
+        )
+        .map((it) => {
+          const netQty = Number(it.qty || 0);
+          const freeQty = Number(it.freeQty || 0);
+          const grossQty = netQty + freeQty;
+          const mrp = Number(it.rate || 0);
+          const contractRate = Number(it.contractRate || 0);
+          const discountPercent = Number(it.discountPercent || 0);
+          const grossAmount = netQty * mrp;
+          const discountAmount = (grossAmount * discountPercent) / 100;
+
+          return {
+            company_group_id: it.vendorId,
+            product_id: it.item,
+            uom: it.uom ? it.uom.toLowerCase() : null,
+            mrp,
+            contract_rate: contractRate,
+            gross_qty: grossQty,
+            free_qty: freeQty,
+            net_qty: netQty,
+            discount_percent: discountPercent,
+            discount_amount: round2(discountAmount),
+            line_total: round2(grossAmount - discountAmount),
+            gst_amount: round2(it.gstAmount),
+            gross_amount: round2(it.totalAmount),
+            roundoff: round2(it.roundOff),
+            total_net_wt_in_ton: round2(it.weightTon),
+            gst_percentage: Number(it.gstPercent || 0),
+          };
+        });
+
+      const grossWeightValidation = validateContractGrossWeight(
+        values.contratGrossWeight,
+        values.orderTotals?.totalWeightTon,
+      );
+
+      if (!grossWeightValidation.valid) {
+        message.error(grossWeightValidation.message);
+        return;
+      }
+
+      const payload = {
+        customer_id: contractEditingRecord.customerId,
+        customer_email: values.customerEmail,
+        customer_mobile:
+          values.customerMobile ||
+          contractEditingRecord.customerMobile ||
+          123456789,
+        location:
+          values.customerAddress || contractEditingRecord.location || null,
+        plant_id: values.plantId || null,
+
+        broker_id: values.brokerId || null,
+        broker_name: values.brokerId ? values.brokerName?.label || null : null,
+
+        status: values.status,
+        created_date: values.soudaDate
+          ? dayjs(values.soudaDate).format("YYYY-MM-DD")
+          : null,
+        contrat_gross_weight:
+          values.contratGrossWeight === "loose"
+            ? null
+            : Number(String(values.contratGrossWeight).match(/[\d.]+/)?.[0]),
+        from_date: values.startDate
+          ? dayjs(values.startDate).format("YYYY-MM-DD")
+          : null,
+        to_date: values.endDate
+          ? dayjs(values.endDate).format("YYYY-MM-DD")
+          : null,
+
+        cash_discount: 0,
+        round_off_amount: round2(
+          (values.items || []).reduce(
+            (sum, it) => sum + Number(it.roundOff || 0),
+            0,
+          ),
+        ),
+        narration: "Admin updated contract",
+
+        cgst: Number(values.orderTaxAndTotals?.cgstPercent || 0),
+        sgst: Number(values.orderTaxAndTotals?.sgstPercent || 0),
+        igst: Number(values.orderTaxAndTotals?.igstPercent || 0),
+        tcs_amount: Number(values.orderTaxAndTotals?.tcsAmt || 0),
+        total_amount: round2(values.orderTotals.totalAmount),
+        total_gst_amount: round2(values.orderTotals.totalGSTAmount),
+        grand_total: round2(values.orderTotals.grossAmount),
+        total_net_weight: round2(values.orderTotals.totalWeightTon),
+        items,
+      };
+
+      // same PUT API SalesSouda.jsx uses
+      await updateSalesContract(contractEditingRecord.key, payload);
+      message.success("Sales contract updated successfully!");
+      setIsContractEditModalOpen(false);
+      setContractEditingRecord(null);
+      contractForm.resetFields();
+
+      // refresh the checkbox-selectable list in the Purchase Order modal
+      fetchAvailableContracts(contractDateRange);
+      fetchPurchaseOrder();
+    } catch (err) {
+      console.error(err);
+      message.error(
+        err?.response?.data?.message || "Failed to update sales contract",
+      );
+    } finally {
+      setContractSubmitting(false);
+    }
+  };
+
+  // ---------------------------------------------------------------
+  // ItemsTable — ported verbatim from SalesSouda.jsx so the sales
+  // contract edit form behaves identically (auto-calc, keyboard nav,
+  // auto-add row, etc).
+  // ---------------------------------------------------------------
+  const ItemsTable = ({
+    form,
+    allowRemove = true,
+    allowAdd = true,
+    productList = [],
+    openItemIndex,
+    setOpenItemIndex,
+  }) => {
+    const handleItemSelect = (productId, fieldName) => {
+      const product = productList.find((p) => p.product_id === productId);
+      if (!product) return;
+
+      const items = form.getFieldValue("items") || [];
+      const updatedItems = [...items];
+
+      updatedItems[fieldName] = {
+        ...updatedItems[fieldName],
+        item: productId,
+        uom: product.base_unit || "",
+        gstPercent: product.gst_percentage || 0,
+        grossWt: product.gross_weight || 0,
+      };
+
+      form.setFieldsValue({ items: updatedItems });
+      recalculateRow(fieldName, updatedItems);
+
+      setOpenItemIndex?.(null);
+      setTimeout(() => {
+        qtyRefs.current[fieldName]?.focus();
+      }, 100);
     };
 
-    // 🔥 API CALL
-    if (type === "edit") {
-      await updatePurchaseOrder(selectedRecord.id, payload);
-      message.success("Purchase order updated successfully");
-      setIsEditModalOpen(false);
-    } else {
-      await addPurchaseOrder(payload);
-      message.success("Purchase order created successfully");
-      setIsAddModalOpen(false);
-    }
+    const recalculateRow = (index, itemsOverride, patch = {}) => {
+      const items = [...(itemsOverride || form.getFieldValue("items") || [])];
+      const it = { ...items[index], ...patch };
+      if (!items[index]) return;
 
-    fetchPurchaseOrder();
-  } catch (err) {
-    console.error(err);
-    message.error("Something went wrong");
-  }
-};
+      const qty = Number(it.qty || 0);
+      const freeQty = Number(it.freeQty || 0);
+      const grossWtPerUnit = Number(it.grossWt || 0);
+      const gstPercent = Number(it.gstPercent || 0);
+      const contractRate = Number(it.contractRate || 0);
 
+      const weightTon = ((qty + freeQty) * grossWtPerUnit) / 1000;
 
+      const rate =
+        gstPercent > 0 ? contractRate / (1 + gstPercent / 100) : contractRate;
 
+      const amount = qty * rate;
+      const gstAmount = (amount * gstPercent) / 100;
+      const subTotal = amount + gstAmount;
+      const roundedTotal = Math.round(subTotal);
+      const roundOff = roundedTotal - subTotal;
+      const totalAmount = subTotal + roundOff;
 
+      const updatedItems = [...items];
+      updatedItems[index] = {
+        ...updatedItems[index],
+        ...patch,
+        qty,
+        freeQty,
+        totalQty: qty + freeQty,
+        weightTon: Number(weightTon.toFixed(3)),
+        rate: Number(rate.toFixed(2)),
+        amount: Number(amount.toFixed(2)),
+        gstAmount: Number(gstAmount.toFixed(2)),
+        roundOff: Number(roundOff.toFixed(2)),
+        totalAmount: Number(totalAmount.toFixed(2)),
+      };
 
-  const columns = [
-    {
-      title: <span className="text-amber-700 font-semibold">Order No</span>,
-      dataIndex: "order_number",
-      width: 120,
-      render: (t) => <span className="text-amber-800">{t}</span>,
-     
-    },
-   
-    {
-      title: <span className="text-amber-700 font-semibold">Plant</span>,
-      dataIndex: "plant_name",
-      width: 150,
-      render: (t) => <span className="text-amber-800">{t}</span>,
-    },
-   {
-  title: <span className="text-amber-700 font-semibold">Vendor</span>,
-  dataIndex: "vendor_name",
-  width: 150,
-  render: (t) => <span className="text-amber-800">{t}</span>,
-},
+      form.setFieldsValue({ items: updatedItems });
 
-    {
-      title: <span className="text-amber-700 font-semibold">Total Qty</span>,
-      dataIndex: "total_qty_all_items",
-      width: 120,
-     render: (t) => <span className="text-amber-800">{t}</span>
-      
-    },
+      const allValues = form.getFieldsValue(true);
+      const computed = computeFromFormValues({
+        ...allValues,
+        items: updatedItems,
+      });
+      form.setFieldsValue({
+        orderTotals: computed.orderTotals,
+        orderTaxAndTotals: {
+          ...allValues.orderTaxAndTotals,
+          ...computed.orderTaxAndTotals,
+        },
+      });
+    };
+
+    const handleAutoAddRow = (add) => {
+      if (!allowAdd) return;
+
+      const items = form.getFieldValue("items") || [];
+      const lastItem = items[items.length - 1];
+      const hasEmptyRow = items.some(
+        (item) => !item?.item && !item?.qty && !item?.contractRate,
+      );
+
+      if (
+        lastItem?.item &&
+        Number(lastItem?.qty || 0) > 0 &&
+        Number(lastItem?.contractRate || 0) > 0 &&
+        !hasEmptyRow
+      ) {
+        const newIndex = items.length;
+
+        add({
+          lineKey: Date.now(),
+          item: undefined,
+          qty: null,
+          freeQty: null,
+          uom: "",
+          weightTon: null,
+          gstPercent: null,
+          contractRate: null,
+          rate: null,
+          amount: null,
+          gstAmount: null,
+          totalAmount: null,
+          grossWt: 0,
+        });
+
+        setTimeout(() => {
+          setOpenItemIndex?.(newIndex);
+          const selectEl = itemRefs.current[newIndex];
+          selectEl?.focus();
+          const inputEl = selectEl?.nativeElement?.querySelector("input");
+          inputEl?.focus();
+        }, 150);
+      }
+    };
+
+    return (
+      <Form.List name="items">
+        {(fields, { add, remove }) => (
+          <>
+            <div className="mb-2">
+              <h6 className="text-amber-500">Items</h6>
+            </div>
+
+            <Row
+              gutter={4}
+              className="pb-2 mb-2 text-amber-800 font-semibold text-xs"
+            >
+              <Col span={5}>Item Name</Col>
+              <Col span={2}>Quantity</Col>
+              <Col span={1}>Free Qty</Col>
+              <Col span={2}>Unit</Col>
+              <Col span={1}>Gross wt</Col>
+              <Col span={1}>GST %</Col>
+              <Col span={2}>Contract Rate</Col>
+              <Col span={2}>Rate</Col>
+              <Col span={2}>Amount</Col>
+              <Col span={2}>GST Amount</Col>
+              <Col span={1}>Ro. Off</Col>
+              <Col span={2}>Total Amount</Col>
+              <Col span={1}></Col>
+            </Row>
+
+            {fields.map((field) => (
+              <Row key={field.key} gutter={4} align="middle" className="mb-5">
+                <Col span={5}>
+                  <Form.Item
+                    name={[field.name, "item"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Select
+                      ref={(el) => (itemRefs.current[field.name] = el)}
+                      placeholder="Select Item"
+                      showSearch
+                      optionFilterProp="children"
+                      filterOption={(input, option) =>
+                        (option?.children ?? "")
+                          .toLowerCase()
+                          .includes(input.toLowerCase())
+                      }
+                      autoClearSearchValue={false}
+                      open={openItemIndex === field.name}
+                      onFocus={() => setOpenItemIndex?.(field.name)}
+                      onDropdownVisibleChange={(visible) => {
+                        if (!visible) setOpenItemIndex?.(null);
+                      }}
+                      onChange={(productId) =>
+                        handleItemSelect(productId, field.name)
+                      }
+                    >
+                      {productList.map((item) => (
+                        <Select.Option
+                          key={item.product_id}
+                          value={item.product_id}
+                        >
+                          {item.product_name}
+                        </Select.Option>
+                      ))}
+                    </Select>
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "qty"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      ref={(el) => (qtyRefs.current[field.name] = el)}
+                      className="w-full!"
+                      type="number"
+                      controls={false}
+                      maxLength={5}
+                      onFocus={(e) => e?.target?.select?.()}
+                      onInput={(e) => {
+                        if (e?.target) {
+                          e.target.value = e.target.value
+                            .replace(/\D/g, "")
+                            .slice(0, 5);
+                        }
+                      }}
+                      onChange={(value) => {
+                        recalculateRow(field.name, undefined, { qty: value });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === "Tab") {
+                          e.preventDefault();
+                          contractRateRefs.current[field.name]?.focus();
+                        }
+                      }}
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={1}>
+                  <Form.Item
+                    name={[field.name, "freeQty"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      type="number"
+                      className="w-full!"
+                      controls={false}
+                      maxLength={5}
+                      onInput={(e) => {
+                        if (e?.target) {
+                          e.target.value = e.target.value
+                            .replace(/\D/g, "")
+                            .slice(0, 5);
+                        }
+                      }}
+                      onChange={(value) => {
+                        recalculateRow(field.name, undefined, {
+                          freeQty: value,
+                        });
+                      }}
+                    />
+                  </Form.Item>
+
+                  <Form.Item name={[field.name, "grossWt"]} hidden>
+                    <InputNumber />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "uom"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Input disabled />
+                  </Form.Item>
+                </Col>
+
+                <Col span={1}>
+                  <Form.Item
+                    name={[field.name, "weightTon"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Input disabled />
+                  </Form.Item>
+                </Col>
+
+                <Col span={1}>
+                  <Form.Item
+                    name={[field.name, "gstPercent"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Input disabled />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "contractRate"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      ref={(el) => (contractRateRefs.current[field.name] = el)}
+                      className="w-full!"
+                      controls={false}
+                      min={0}
+                      precision={2}
+                      step={0.01}
+                      defaultValue={0}
+                      onFocus={(e) => {
+                        setTimeout(() => e.target.select(), 0);
+                      }}
+                      onChange={(value) => {
+                        recalculateRow(field.name, undefined, {
+                          contractRate: value,
+                        });
+                      }}
+                      onBlur={() => handleAutoAddRow(add)}
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "rate"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      className="w-full!"
+                      disabled
+                      precision={2}
+                      formatter={(value) =>
+                        value !== undefined && value !== null
+                          ? Number(value).toFixed(2)
+                          : "0.00"
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "amount"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      className="w-full!"
+                      disabled
+                      precision={2}
+                      formatter={(value) =>
+                        value !== undefined && value !== null
+                          ? Number(value).toFixed(2)
+                          : "0.00"
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "gstAmount"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      className="w-full!"
+                      disabled
+                      precision={2}
+                      formatter={(value) =>
+                        value !== undefined && value !== null
+                          ? Number(value).toFixed(2)
+                          : "0.00"
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+                <Col span={1}>
+                  <Form.Item
+                    name={[field.name, "roundOff"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      className="w-full!"
+                      disabled
+                      precision={2}
+                      formatter={(value) =>
+                        value !== undefined && value !== null
+                          ? Number(value).toFixed(2)
+                          : "0.00"
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={2}>
+                  <Form.Item
+                    name={[field.name, "totalAmount"]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <InputNumber
+                      className="w-full!"
+                      disabled
+                      precision={2}
+                      formatter={(value) =>
+                        value !== undefined && value !== null
+                          ? Number(value).toFixed(2)
+                          : "0.00"
+                      }
+                    />
+                  </Form.Item>
+                </Col>
+
+                <Col span={1}>
+                  {allowRemove && (
+                    <Button
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      onClick={() => remove(field.name)}
+                    />
+                  )}
+                </Col>
+              </Row>
+            ))}
+          </>
+        )}
+      </Form.List>
+    );
+  };
+
+  // ---------------------------------------------------------------
+  // Filtered contracts for in-modal search
+  // ---------------------------------------------------------------
+  const filteredContracts = contractSearch
+    ? availableContracts.filter((c) =>
+        JSON.stringify(c).toLowerCase().includes(contractSearch.toLowerCase()),
+      )
+    : availableContracts;
+
+  const sortedFilteredContracts = [...filteredContracts].sort((a, b) => {
+    const aSelected = selectedRowKeys.includes(a.id || a.key);
+    const bSelected = selectedRowKeys.includes(b.id || b.key);
+    if (aSelected && !bSelected) return -1;
+    if (!aSelected && bSelected) return 1;
+    return 0;
+  });
+
+  // ---------------------------------------------------------------
+  // Columns — purchase order list
+  // ---------------------------------------------------------------
+  const orderColumns = [
     {
       title: (
-        <span className="text-amber-700 font-semibold">Total Amount (₹)</span>
+        <span className="text-amber-700 font-semibold">Purchase Order No.</span>
       ),
-    dataIndex: "grand_total",
-
-      width: 160,
-      render: (t) => (
-        <span className="text-amber-800">
-          ₹{Number(t || 0).toLocaleString()}
+      dataIndex: "order_number",
+      width: 130,
+      render: (t, record) => (
+        <span
+          className="bg-blue-500 text-white font-semibold px-2 py-1 rounded cursor-pointer hover:bg-blue-600"
+          onDoubleClick={() => openPoContractsModal(record)}
+          title="Double click to view sale contracts"
+        >
+          {t}
         </span>
       ),
     },
     {
-      title: <span className="text-amber-700 font-semibold">Status</span>,
-      dataIndex: "status",
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Purchase Order Date.
+        </span>
+      ),
+      dataIndex: "created_date",
+      width: 100,
+      render: (t) => <span className="text-amber-800">{fmtDate(t)}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Plant Name</span>,
+      dataIndex: "plant_name",
       width: 120,
-      render: (status) => {
-        const base = "px-3 py-1 rounded-full text-sm font-semibold";
-        if (status === "Approved")
-          return (
-            <span className={`${base} bg-green-100 text-green-700`}>
-              {status}
-            </span>
-          );
-        if (status === "Pending")
-          return (
-            <span className={`${base} bg-yellow-100 text-yellow-700`}>
-              {status}
-            </span>
-          );
+      render: (t) => <span className="text-amber-800">{t}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Related Contracts</span>
+      ),
+      width: 130,
+      render: (_, record) => {
+        const contracts = record.sales_contracts || [];
+        if (contracts.length === 0) {
+          return <span className="text-gray-400">None</span>;
+        }
+
+        const menuItems = contracts.map((c) => {
+          const cId = c.sale_contract_id || c.id || c;
+          const cNo =
+            c.sale_contract_number || c.contract_number || `Contract #${cId}`;
+          const customer =
+            c.customer_name || c.customer_business_name || c.customer || "-";
+          const plant = c.plant_name || "-";
+          const validFrom = fmtDate(c.from_date);
+          const validTo = fmtDate(c.to_date);
+          const qty = c.total_qty ?? c.quantity ?? 0;
+          const amount = c.grand_total ?? c.total_amount ?? 0;
+
+          return {
+            key: cId,
+            label: (
+              <div style={{ minWidth: 240 }} className="py-1">
+                <div className="flex justify-between items-center gap-3">
+                  <span className="font-semibold text-amber-800">{cNo}</span>
+                  {renderStatusBadge(c.status)}
+                </div>
+                <div className="text-xs text-gray-500 mt-1">
+                  {customer} • {plant}
+                </div>
+                <div className="text-xs text-gray-500">
+                  Valid: {validFrom} to {validTo}
+                  {c.extended_upto ? ` (ext. ${fmtDate(c.extended_upto)})` : ""}
+                </div>
+                <div className="text-xs text-gray-700 font-medium mt-1">
+                  Qty: {Number(qty).toFixed(2)} &nbsp;|&nbsp; ₹
+                  {Number(amount).toLocaleString()}
+                </div>
+              </div>
+            ),
+            children: [
+              {
+                key: `${cId}_download`,
+                label: "Download Report",
+                icon: <DownloadOutlined />,
+                onClick: () => handleDownloadContractReport(c),
+              },
+              {
+                key: `${cId}_assign`,
+                label: "Assign Vehicle",
+                icon: <TruckOutlined />,
+                onClick: () => handleOpenAssignVehicle(c),
+              },
+              {
+                key: `${cId}_whatsapp`,
+                label: "Send to WhatsApp",
+                icon: <SendOutlined />,
+                onClick: () => handleOpenWhatsappModal(c),
+              },
+            ],
+          };
+        });
+
         return (
-          <span className={`${base} bg-red-100 text-red-700`}>{status}</span>
+          <Dropdown
+            menu={{ items: menuItems }}
+            trigger={["click"]}
+            placement="bottomLeft"
+          >
+            <Button
+              size="small"
+              className="border-amber-400 text-amber-700 hover:bg-amber-100 flex items-center gap-1"
+            >
+              {contracts.length} Contract{contracts.length > 1 ? "s" : ""}{" "}
+              <DownOutlined style={{ fontSize: "10px" }} />
+            </Button>
+          </Dropdown>
         );
       },
     },
     {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total No Of
+          <br />
+          Vehicle
+          <br />
+          (Indent)
+        </span>
+      ),
+      width: 90,
+      render: (_, record) => (
+        <span className="text-amber-800">
+          {record.number_of_vehicles || record.number_of_vehicle || "-"}
+        </span>
+      ),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total Indent
+          <br />
+          Qty
+          <br />
+          (Nos)
+        </span>
+      ),
+      dataIndex: "total_indent_qty",
+      width: 90,
+      render: (t) => <span className="text-amber-800">{Number(t || 0)}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total Gross
+          <br />
+          Weight(Mt)
+          <br />
+          Indent
+        </span>
+      ),
+      dataIndex: "total_gross_weight_indent",
+      width: 100,
+      render: (t) => (
+        <span className="text-amber-800">{Number(t || 0).toFixed(3)}</span>
+      ),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total Purchase
+          <br />
+          Order Value
+          <br />
+          (Indent)
+        </span>
+      ),
+      dataIndex: "total_purchase_order_value_indent",
+      width: 110,
+      render: (t) => (
+        <span className="text-amber-800">
+          ₹
+          {Number(t || 0).toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}
+        </span>
+      ),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total No of
+          <br />
+          Vehicle
+          <br />
+          placed
+        </span>
+      ),
+      dataIndex: "total_no_of_vehicles_placed",
+      width: 90,
+      render: (t) => <span className="text-amber-800">{t ?? 0}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total Gross
+          <br />
+          Weight(Mt)
+          <br />
+          Placed
+        </span>
+      ),
+      dataIndex: "total_gross_weight_placed",
+      width: 100,
+      render: (t) => (
+        <span className="text-amber-800">{Number(t || 0).toFixed(3)}</span>
+      ),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold block text-left leading-tight">
+          Total Purchase
+          <br />
+          Order Value
+          <br />
+          (Placed)
+        </span>
+      ),
+      dataIndex: "total_purchase_order_value_placed",
+      width: 110,
+      render: (t) => (
+        <span className="text-amber-800">
+          ₹
+          {Number(t || 0).toLocaleString(undefined, {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })}
+        </span>
+      ),
+    },
+    {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
-      width: 120,
-      render: (record) => (
-        <div className="flex gap-3">
-          <EyeOutlined
-            className="cursor-pointer! text-blue-500!"
-            onClick={() => handleView(record)}
-          />
-          <EditOutlined
-            className="cursor-pointer! text-red-500!"
-            onClick={() => handleEdit(record)}
-          />
+      width: 180,
+      render: (_, record) => (
+        <div className="flex gap-3 items-center">
+          {record.number_of_vehicles || record.number_of_vehicle ? (
+            <DownloadOutlined
+              className="cursor-pointer text-green-600 hover:text-green-700 text-lg"
+              onClick={() => handleDownloadPurchaseOrderPDF(record)}
+              title="Download PDF"
+            />
+          ) : (
+            <span className="text-gray-400 text-xs italic font-medium">Pending</span>
+          )}
+          {record.status === "Fresh" && (
+            <EditOutlined
+              className="cursor-pointer text-blue-600 hover:text-blue-700 text-lg"
+              onClick={() => openEditModal(record)}
+              title="Edit Purchase Order"
+            />
+          )}
+          {record.status === "Fresh" ? (
+            <Button
+              type="primary"
+              size="small"
+              className="!bg-emerald-600 !hover:bg-emerald-700 !border-none text-xs"
+              onClick={() => handleSendToPlacement(record)}
+            >
+              Send to Placement
+            </Button>
+          ) : (
+            <span className="text-gray-400 text-xs italic">Sent</span>
+          )}
         </div>
       ),
     },
   ];
 
-const handleView = async (record) => {
-  try {
-    setLoading(true);
-    const res = await getPurchaseOrderById(record.key);
-    const data = res?.data || res;
+  // ---------------------------------------------------------------
+  // Columns — available sale contracts (mirrors SalesSouda table)
+  // ---------------------------------------------------------------
+  const getContractColumns = (highlightContractNo = false) => [
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Contract Date</span>
+      ),
+      dataIndex: "contractDate",
+      width: 95,
+      render: (t) => <span className="text-amber-800 whitespace-nowrap">{fmtDate(t)}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Contract No</span>,
+      dataIndex: "saleContractNumber",
+      width: 140,
+      render: (t, record) => (
+        <span
+          onMouseEnter={() => openReadOnlySalesContract(record)}
+          className={
+            (highlightContractNo
+              ? "bg-blue-500 text-white font-semibold px-1 py-0.5 rounded text-xs cursor-pointer"
+              : "text-amber-800 cursor-pointer hover:underline") + " whitespace-nowrap"
+          }
+        >
+          {t || "-"}
+        </span>
+      ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Plant Name</span>,
+      dataIndex: "plantName",
+      width: 80,
+      render: (t) => <span className="text-amber-800">{t || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Broker Name</span>,
+      dataIndex: "brokerName",
+      width: 80,
+      render: (t) => (
+        <span className="text-amber-800">
+          {t && t !== "-" ? t.trim().split(/\s+/)[0] : "Direct"}
+        </span>
+      ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Customer</span>,
+      dataIndex: "customer",
+      width: 140,
+      ellipsis: true,
+      render: (t) => (
+        <span className="text-amber-800 whitespace-nowrap" title={t || ""}>
+          {t || "-"}
+        </span>
+      ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Place</span>,
+      dataIndex: "location",
+      width: 80,
+      render: (t) => <span className="text-amber-800">{t || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">QTY</span>,
+      dataIndex: "quantity",
+      width: 60,
+      render: (t) => <span className="text-amber-800">{Number(t || 0)}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Gross Wt.(Ton)</span>
+      ),
+      dataIndex: "grossWeightTon",
+      width: 60,
+      render: (t) => (
+        <span className="text-amber-800">{Number(t || 0).toFixed(3)}</span>
+      ),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Valid From</span>,
+      dataIndex: "startDate",
+      width: 95,
+      render: (t) => <span className="text-amber-800 whitespace-nowrap">{fmtDate(t)}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Valid To</span>,
+      dataIndex: "endDate",
+      width: 95,
+      render: (t) => <span className="text-amber-800 whitespace-nowrap">{fmtDate(t)}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Extended Up To</span>
+      ),
+      dataIndex: "extendedUpto",
+      width: 95,
+      render: (t) => <span className="text-amber-800 whitespace-nowrap">{fmtDate(t)}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Balance Qnty.</span>
+      ),
+      dataIndex: "balanceQty",
+      width: 70,
+      render: (t) => <span className="text-amber-800">{t ?? ""}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Balance Weight</span>
+      ),
+      dataIndex: "balanceWeight",
+      width: 70,
+      render: (t) => <span className="text-amber-800">{t ?? ""}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Status</span>,
+      dataIndex: "status",
+      width: 110,
+      render: renderStatusBadge,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Total (₹)</span>,
+      dataIndex: "grandTotal",
+      width: 130,
+      render: (t) => (
+        <span className="text-amber-800 font-semibold">
+          {t !== undefined && t !== null ? `₹ ${Number(t).toFixed(2)}` : "-"}
+        </span>
+      ),
+    },
+  ];
 
-    // Load contract items
-    await handleSoudaSelect(data.contract, viewForm, data.items);
-
-    const formattedData = {
-      contract: data.contract,
-      vendorName: data.vendor_name,
-      plantName: data.plant_name,
-      deliveryAddress: data.delivery_address,
-      status: data.status,
-      order_date: data.order_date ? dayjs(data.order_date) : null,
-      expected_receiving_date: data.expected_receiving_date
-        ? dayjs(data.expected_receiving_date)
-        : null,
-      items: data.items?.map((it) => ({
-        product: it.product,
-        hsn_code: it.hsn_code,
-        rate: it.rate,
-        qty: it.qty,
-        freeQty: it.free_qty,
-        totalQty: Number(it.qty || 0) + Number(it.free_qty || 0),
-        discountPercent: it.discount_percent,
-        discountAmt: it.discount_amount,
-        grossAmount: it.gross_amount,
-        grossWt: it.gross_weight,
-        uom: it.uom_details?.unit_name,
-      })),
-      totalQty: data.total_qty_all_items || 0,
-      sgstPercent: data.sgst || 0,
-      cgstPercent: data.cgst || 0,
-      igstPercent: data.igst || 0,
-      totalGST: data.total_gst_amount || 0,
-      tcsAmt: data.tcs_amount || 0,
-      totalAmt: data.grand_total || data.total_amount || 0,
-    };
-
-    viewForm.setFieldsValue(formattedData);
-
-    // recalc just in case
-    setTimeout(() => recalcAll(viewForm), 0);
-
-    setSelectedRecord(data);
-    setIsViewModalOpen(true);
-  } catch (err) {
-    console.error(err);
-    message.error("Failed to load purchase order details");
-  } finally {
-    setLoading(false);
-  }
-};
-
-
-
-const handleEdit = async (record) => {
-  try {
-    setLoading(true);
-
-    // 🔥 Ensure souda list is loaded first
-    if (!soudaContracts.length) {
-      await fetchSoudaNoOptions();
-    }
-
-    const res = await getPurchaseOrderById(record.key);
-    const data = res?.data || res;
-// 🔥 ALSO load contract items for that souda, pass existing items
-await handleSoudaSelect(data.contract, editForm, data.items);
-
-
-  const formattedData = {
-  contract: data.contract,
-  vendorName: data.vendor_name,
-  plantName: data.plant_name,
-  deliveryAddress: data.delivery_address,
-  status: data.status,
-  order_date: data.order_date ? dayjs(data.order_date) : null,
-  expected_receiving_date: data.expected_receiving_date
-    ? dayjs(data.expected_receiving_date)
-    : null,
-  items: data.items?.map((it) => ({
-    product: it.product,
-    hsn_code: it.hsn_code,
-    rate: it.rate,
-    qty: it.qty,
-    maxQty: it.qty,
-    freeQty: it.free_qty,
-    totalQty: Number(it.qty || 0) + Number(it.free_qty || 0),
-    discountPercent: it.discount_percent,
-    discountAmt: it.discount_amount,
-    grossAmount: it.gross_amount,
-    grossWt: it.gross_weight,
-    uom: it.uom_details?.unit_name,
-  })),
-  // ✅ Add these for Tax & Charges
-  totalQty: data.total_qty_all_items || 0,
-  sgstPercent: data.sgst || 0,
-  cgstPercent: data.cgst || 0,
-  igstPercent: data.igst || 0,
-  totalGST: data.total_gst_amount || 0,
-  tcsAmt: data.tcs_amount || 0,
-  totalAmt: data.grand_total || data.total_amount || 0,
-};
-
-
-    editForm.setFieldsValue(formattedData);
-    viewForm.setFieldsValue(formattedData);
-setTimeout(() => {
-  console.log("FORM VALUES:", editForm.getFieldsValue());
-}, 500);
-
-
-    setSelectedRecord(data);
-    setIsEditModalOpen(true);
-
-  } catch (err) {
-    message.error("Failed to load purchase order");
-  } finally {
-    setLoading(false);
-  }
-};
-
-
-
-  // Render form fields (used by Add/Edit/View). When soudaNo is selected, items are prefilled and user can add/remove entries.
-  const renderFormFields = (formInstance, disabled = false) => (
-    <>
-      <h6 className=" text-amber-500 ">Basic Information</h6>
-      <Row gutter={16}>
-        <Col span={6}>
-        <Form.Item
-  label="Souda No"
-  name="contract"   // store contract ID
-  rules={[{ required: true }]}
-  
->
-<Select
-  placeholder="Select Souda No"
-  options={soudaContracts.map(c => ({
-    label: c.souda_number,   
-    value: c.id
-  }))}
-  onChange={(contractId) =>
-    handleSoudaSelect(contractId, formInstance)
-  }
-  disabled={disabled || isEditModalOpen || isViewModalOpen}
-/>
-
-
-</Form.Item>
-
-
-        </Col>
-<Col span={6}>
-       <Form.Item label="Plant Name" name="plantName">
-  <Input disabled />
-</Form.Item>
-</Col>
-<Col span={6}>
-<Form.Item label="Vendor Name" name="vendorName">
-  <Input disabled />
-</Form.Item>
-</Col>
-
-
-        <Col span={6}>
-          <Form.Item label="Order Date" name="order_date">
-            <DatePicker className="w-full" disabled />
-          </Form.Item>
-        </Col>
-
-
-       
-      </Row>
-
-      <Row gutter={16}>
-         <Col span={6}>
-          <Form.Item
-            label="Expected Receiving Date"
-            name="expected_receiving_date"
-            rules={[{ required: true }]}
-          >
-            <DatePicker
-              className="w-full"
-              disabled={disabled}
-              disabledDate={(d) => d && d < dayjs().startOf("day")}
-            />
-          </Form.Item>
-        </Col>
-         <Col span={6}>
-          <Form.Item label="Status" name="status">
-            <Select disabled={disabled}>
-              {purchaseIndentJSON.statusOptions.map((opt) => (
-                <Option key={opt} value={opt}>
-                  {opt}
-                </Option>
-              ))}
-            </Select>
-          </Form.Item>
-        </Col>
-        <Col span={8}>
-          <Form.Item
-            label="Delivery Address"
-            name="deliveryAddress"
-            rules={[{ required: true }]}
-          >
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Col>
-
-
-       
-      </Row>
-
-      <h6 className=" text-amber-500 mt-4">Item & Pricing Details</h6>
-
-      <Form.List name="items" initialValue={[{}]}>
-        {(fields, { add, remove }) => (
-          <>
-            {fields.map((field, index) => (
-              <div
-                key={field.key}
-                className="border border-amber-200 rounded-lg p-3 mb-3"
-              >
-                <div className="flex justify-between items-center mb-2">
-                  <span className="font-semibold text-amber-700">
-                    Item {index + 1}
-                  </span>
-                  {!disabled && (
-                    <div>
-                      {fields.length > 1 && (
-                        <Button
-                          type="link"
-                          danger
-                          onClick={() => {
-                            remove(field.name);
-                            setTimeout(() => recalcAll(formInstance), 0);
-                          }}
-                        >
-                          Remove
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <Row gutter={24}>
-                 <Form.Item
-  {...field}
-  label="Item Name"
-  name={[field.name, "product"]}   // store PRODUCT ID
-  rules={[{ required: true }]}
-  
->
-  <Select
-    showSearch
-    placeholder="Select Item"
-    disabled={disabled}
-    
-    onChange={(productId) => {
-
-      const selected = contractItems.find(
-        (i) => i.product === productId
-      );
-
-      if (!selected) return;
-
-      const currentItems = formInstance.getFieldValue("items");
-
-      currentItems[field.name] = {
-        ...currentItems[field.name],
-        product: selected.product,                 // ID
-        item_name: selected.item_name,             // name
-        hsn_code: selected.hsn_code,                // HSN
-        rate: Number(selected.rate || 0),
-        qty: Number(selected.qty || 0),
-        maxQty: Number(selected.qty || 0),   // ✅ ADD THIS
-
-        freeQty: Number(selected.free_qty || 0),
-        uom: selected.uom_details?.unit_name,
-        discountPercent: Number(selected.discount_percent || 0),
-      };
-
-      formInstance.setFieldsValue({
-        items: currentItems,
+  const rowSelection = {
+    selectedRowKeys,
+    onSelect: (record, selected) => {
+      const key = record.id || record.key;
+      setSelectedRowKeys((prev) => {
+        if (selected) {
+          if (prev.includes(key)) return prev;
+          return [...prev, key];
+        } else {
+          return prev.filter((k) => k !== key);
+        }
       });
-
-      setTimeout(() => recalcAll(formInstance), 0);
-    }}
-  >
-    {contractItems.map((it) => (
-      <Option key={it.product} value={it.product}>
-        {it.item_name}
-      </Option>
-    ))}
-  </Select>
-</Form.Item>
-
-
-                  <Col span={4}>
-                  <Form.Item
-  {...field}
-  label="Item Code"
-  name={[field.name, "hsn_code"]}
->
-  <Input disabled />
-</Form.Item>
-
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Qty"
-                      name={[field.name, "qty"]}
-                      className="w-full"
-rules={[
-  { required: true, message: "Quantity is required" },
-
-  ({ getFieldValue }) => ({
-    validator(_, value) {
-
-      if (value === undefined || value === null || value === "") {
-        return Promise.resolve();
-      }
-
-      // ✅ Check if NOT a number
-      if (isNaN(value)) {
-        return Promise.reject(
-          new Error("Enter valid positive number")
-        );
-      }
-
-      const numericValue = Number(value);
-
-      // ✅ Negative check
-      if (numericValue < 0) {
-        return Promise.reject(
-          new Error("Enter valid positive number")
-        );
-      }
-
-        const maxQty =
-        Number(getFieldValue(["items", field.name, "maxQty"])) || 0;
-
-      if (numericValue > maxQty) {
-        message.warning(`You cannot enter more than ${maxQty}`);
-        return Promise.reject(
-          new Error(`Maximum allowed quantity is ${maxQty}`)
-        );
-      }
-
-      return Promise.resolve();
     },
-  }),
-]}
-
-
-                    >
-                      <Input
-                        className="w-full"
-                        disabled={disabled}
-                        onChange={() => recalcAll(formInstance)}
-                      />
-                    </Form.Item>
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Free Qty"
-                      name={[field.name, "freeQty"]}
-                       rules={[
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
+    onSelectAll: (selected, selectedRows, changeRows) => {
+      const changeKeys = changeRows.map((r) => r.id || r.key);
+      setSelectedRowKeys((prev) => {
+        if (selected) {
+          const newKeys = changeKeys.filter((k) => !prev.includes(k));
+          return [...prev, ...newKeys];
+        } else {
+          return prev.filter((k) => !changeKeys.includes(k));
+        }
+      });
     },
-  ]}
-                    >
-                      <Input
-                        className="w-full"
-                        disabled={disabled}
-                        onChange={() => recalcAll(formInstance)}
-                      />
-                    </Form.Item>
-                  </Col>
+  };
 
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Total Qty"
-                      name={[field.name, "totalQty"]}
-                    >
-                      <InputNumber className="w-full! bg-gray-50" disabled />
-                    </Form.Item>
-                  </Col>
-                   <Col span={4}>
-                   <Form.Item
-  {...field}
-  label="UOM"
-  name={[field.name, "uom"]}   // ✅ match handleEdit mapping
->
-  <Input disabled />
-</Form.Item>
-
-
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Rate"
-                      name={[field.name, "rate"]}
-                    >
-                      <InputNumber
-                        className="w-full! bg-gray-50"
-                        disabled={disabled}
-                        onChange={() => recalcAll(formInstance)}
-                      />
-                    </Form.Item>
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Discount %"
-                      name={[field.name, "discountPercent"]}
-                               rules={[
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}
-                    >
-                      <Input
-                        className="w-full"
-                        disabled={disabled}
-                        onChange={() => recalcAll(formInstance)}
-                      />
-                    </Form.Item>
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Discount Amt"
-                      name={[field.name, "discountAmt"]}
-                    >
-                      <InputNumber className="w-full! bg-gray-50" disabled />
-                    </Form.Item>
-                  </Col>
-
-                  <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Gross Amount"
-                      name={[field.name, "grossAmount"]}
-                      
-                    >
-                      <InputNumber className="w-full! bg-gray-50" disabled />
-                    </Form.Item>
-                  </Col>
-                   <Col span={4}>
-                    <Form.Item
-                      {...field}
-                      label="Gross Weight"
-                      name={[field.name, "grossWt"]}
-                               rules={[
-    { required: true, message: "Gross Weight is required" },
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}
-                    >
-                      <Input className="w-full" disabled={disabled} />
-                    </Form.Item>
-                  </Col>
-                </Row>
-
-              
-              </div>
-            ))}
-
-            {!disabled && (
-              <Button
-                type="dashed"
-                onClick={() => {
-                  add({});
-                  setTimeout(() => recalcAll(formInstance), 0);
-                }}
-                block
-                icon={<PlusOutlined />}
-              >
-                Add Another Item
-              </Button>
-            )}
-          </>
-        )}
-      </Form.List>
-
-      <h6 className=" text-amber-500 mt-4">Tax, Charges & Others</h6>
-      <Row gutter={12}>
-        <Col span={4}>
-          <Form.Item label="Total Qty (All Items)" name="totalQty">
-            <InputNumber className="w-full! bg-gray-50" disabled />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="SGST %" name="sgstPercent"
-                   rules={[
-    { required: true, message: "SGST % is required" },
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}>
-            <Input
-              className="w-full"
-             disabled={disabled}
-              onChange={() => recalcAll(formInstance)}
-            />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="CGST %" name="cgstPercent"          rules={[
-    { required: true, message: "CGST % is required" },
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}>
-            <Input
-              className="w-full"
-             disabled={disabled}
-              onChange={() => recalcAll(formInstance)}
-            />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="IGST %" name="igstPercent"          rules={[
-    { required: true, message: "IGST % is required" },
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}>
-            <Input
-              className="w-full"
-              disabled={disabled}
-              onChange={() => recalcAll(formInstance)}
-            />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="Total GST (₹)" name="totalGST">
-            <InputNumber className="w-full! bg-gray-50" disabled />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="TCS Amt (₹)" name="tcsAmt"          rules={[
-    { required: true, message: "TCS Amount is required" },
-    {
-      validator: (_, value) =>
-        value >= 0
-          ? Promise.resolve()
-          : Promise.reject("Enter valid positive number"),
-    },
-  ]}>
-            <Input
-              className="w-full"
-              disabled={disabled}
-              onChange={() => recalcAll(formInstance)}
-            />
-          </Form.Item>
-        </Col>
-
-        <Col span={4}>
-          <Form.Item label="Total Amount (₹)" name="totalAmt">
-            <InputNumber className="w-full! bg-gray-50" disabled />
-          </Form.Item>
-        </Col>
-      </Row>
-    </>
-  );
-
+  // ---------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------
   return (
     <div>
       {/* Header */}
       <div className="flex justify-between items-center mb-4">
         <div className="flex gap-2">
           <Input
-            prefix={<SearchOutlined className="text-amber-600! " />}
+            prefix={<SearchOutlined className="text-amber-600" />}
             placeholder="Search..."
-            className="w-64! border-amber-300!"
+            className="w-64 border-amber-300"
             value={searchText}
             onChange={(e) => handleSearch(e.target.value)}
           />
           <Button
             icon={<FilterOutlined />}
-            className="border-amber-400! text-amber-700! hover:bg-amber-100!"
-            onClick={() => handleSearch("")}
+            className="border-amber-400 text-amber-700 hover:bg-amber-100"
+            onClick={() => {
+              setSearchText("");
+              fetchPurchaseOrder();
+            }}
           >
             Reset
           </Button>
         </div>
 
         <div className="flex gap-2">
-         <Button
-  icon={<DownloadOutlined />}
-  onClick={handleExport}
-  className="border-amber-400! text-amber-700! hover:bg-amber-100!"
->
-  Export
-</Button>
+          <Button
+            icon={<DownloadOutlined />}
+            onClick={handleExport}
+            className="border-amber-400 text-amber-700 hover:bg-amber-100"
+          >
+            Export
+          </Button>
 
           <Button
             type="primary"
             icon={<PlusOutlined />}
-            className="bg-amber-500! hover:bg-amber-600! border-none!"
-            onClick={() => {
-              addForm.resetFields();
-              addForm.setFieldsValue({ order_date: dayjs(), items: [] });
-              setIsAddModalOpen(true);
-            }}
+            className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+            onClick={openAddModal}
           >
             Add New
           </Button>
         </div>
       </div>
 
-      {/* Table */}
+      {/* Purchase Order Table */}
       <div className="border border-amber-300 rounded-lg p-4 shadow-md bg-white">
         <h2 className="text-lg font-semibold text-amber-700 mb-0">
-          Purchase Indent Records
+          Purchase Order Records
         </h2>
-        <p className="text-amber-600 mb-3">Manage your purchase souda data</p>
+        <p className="text-amber-600 mb-3">Manage your purchase order data</p>
 
         <Table
-          columns={columns}
+          columns={orderColumns}
           dataSource={data}
           loading={loading}
           pagination={false}
-          scroll={{ y: 260 }}
+          scroll={{ y: 650, x: 1450 }}
           rowKey="key"
+          size="small"
+          className="[&_.ant-table-cell]:!px-2 [&_.ant-table-cell]:!py-1 [&_.ant-table-thead_th]:!py-1.5"
         />
       </div>
 
-      {/* Add Modal */}
+      {/* purchase order linked sale contract show */}
       <Modal
         title={
           <span className="text-amber-700 text-2xl font-semibold">
-            Add New Purchase Indent
+            Sale Contracts - {selectedPoForContracts?.order_number}
           </span>
         }
-        open={isAddModalOpen}
-        onCancel={() => setIsAddModalOpen(false)}
+        open={isPoContractsModalOpen}
+        onCancel={() => {
+          setIsPoContractsModalOpen(false);
+          setSelectedPoForContracts(null);
+          setModalContracts([]);
+          setReleasedContractIds(new Set());
+          setPlacedContractIds(new Set());
+        }}
+        footer={[
+          <Button
+            key="cancel"
+            onClick={() => {
+              setIsPoContractsModalOpen(false);
+              setSelectedPoForContracts(null);
+              setModalContracts([]);
+              setReleasedContractIds(new Set());
+              setPlacedContractIds(new Set());
+            }}
+          >
+            Cancel
+          </Button>,
+          <Button
+            key="save"
+            type="primary"
+            onClick={handleSaveContractVehicles}
+            className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+          >
+            Save Vehicles Setup
+          </Button>,
+        ]}
+        width={1600}
+      >
+        <Card
+          size="small"
+          style={{ border: "1px solid #FDE68A" }}
+          bodyStyle={{ padding: 12 }}
+        >
+          <div className="flex justify-between items-center mb-3">
+            <h6 className="text-amber-500 mb-0">Linked Sale Contracts</h6>
+
+            <span className="text-sm text-amber-700 font-semibold">
+              {modalContracts.length} Contract(s)
+            </span>
+          </div>
+
+          <Table
+            columns={getPoContractsColumns()}
+            dataSource={modalContracts.map(mapContractRecord)}
+            loading={poContractsLoading}
+            pagination={false}
+            scroll={{ y: 500, x: 1500 }}
+            rowKey="key"
+            onRow={(record) => ({
+              onDoubleClick: () => {
+                const cId = record.id || record.key;
+                const isReleased =
+                  releasedContractIds.has(cId) ||
+                  (record.sale_contract_id &&
+                    releasedContractIds.has(record.sale_contract_id)) ||
+                  (record.contract_id &&
+                    releasedContractIds.has(record.contract_id)) ||
+                  record.link_status === "Removed" ||
+                  record.link_status?.toLowerCase() === "removed";
+                if (!isReleased) {
+                  openEditSalesContract(record);
+                }
+              },
+            })}
+            rowClassName={getContractRowClassName}
+            className="[&_.ant-table-cell]:!px-2 [&_.ant-table-cell]:!py-1 [&_tr.contract-row-released_td]:!bg-red-100 [&_tr.contract-row-released:hover_td]:!bg-red-200 [&_tr.contract-row-placed_td]:!bg-green-100 [&_tr.contract-row-placed:hover_td]:!bg-green-200"
+            size="small"
+          />
+        </Card>
+      </Modal>
+      {/* ── Add / Edit Purchase Order Modal ── */}
+      <Modal
+        title={
+          <span className="!text-amber-700 !text-2xl !font-semibold">
+            {modalMode === "edit"
+              ? "Edit Purchase Order"
+              : "Create Purchase Order"}
+          </span>
+        }
+        open={modalMode === "add" || modalMode === "edit"}
+        onCancel={closeModal}
         footer={null}
-        width={1100}
+        width={1800}
+        style={{ top: 20 }}
+      >
+        {modalMode === "edit" && (
+          <Card
+            size="small"
+            style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
+            bodyStyle={{ padding: 12 }}
+          >
+            <Row gutter={16} align="bottom">
+              <Col span={6}>
+                <label className="block text-sm text-gray-600 mb-1">
+                  Status
+                </label>
+                <Select
+                  className="w-full"
+                  value={statusValue}
+                  onChange={setStatusValue}
+                >
+                  {statusOptions.map((opt) => (
+                    <Option key={opt} value={opt}>
+                      {opt}
+                    </Option>
+                  ))}
+                </Select>
+              </Col>
+              <Col span={6}>
+                <label className="block text-sm text-gray-600 mb-1">
+                  Number of Vehicles
+                </label>
+                <InputNumber
+                  className="w-full"
+                  min={0}
+                  value={poVehicleCount}
+                  onChange={setPoVehicleCount}
+                  placeholder="Enter number of vehicles"
+                />
+              </Col>
+            </Row>
+          </Card>
+        )}
+
+        <Card
+          size="small"
+          style={{ border: "1px solid #FDE68A" }}
+          bodyStyle={{ padding: 12 }}
+        >
+          <div className="flex justify-between items-center mb-2">
+            <h6 className="text-amber-500 mb-0">Approved Sale Contracts</h6>
+            <div className="flex items-center gap-3 flex-wrap">
+              <span className="text-sm text-amber-700 font-semibold whitespace-nowrap">
+                Start Date:
+              </span>
+              <AppDatePicker
+                value={contractDateRange?.[0]}
+                onChange={(date) => {
+                  const end = contractDateRange?.[1];
+                  const range = date
+                    ? [date.startOf("day"), end]
+                    : end
+                      ? [null, end]
+                      : null;
+                  setContractDateRange(range);
+                  fetchAvailableContracts(range);
+                }}
+                style={{ width: 160 }}
+                allowClear
+              />
+              <span className="text-sm text-amber-700 font-semibold whitespace-nowrap">
+                End Date:
+              </span>
+              <AppDatePicker
+                value={contractDateRange?.[1]}
+                onChange={(date) => {
+                  const start = contractDateRange?.[0];
+                  const range = date
+                    ? [start || dayjs().startOf("day"), date.endOf("day")]
+                    : start
+                      ? [start, null]
+                      : null;
+                  setContractDateRange(range);
+                  fetchAvailableContracts(range);
+                }}
+                style={{ width: 160 }}
+                allowClear
+              />
+              <Input
+                prefix={<SearchOutlined className="text-amber-600" />}
+                placeholder="Search contracts..."
+                className="w-52 border-amber-300"
+                value={contractSearch}
+                onChange={(e) => setContractSearch(e.target.value)}
+                allowClear
+              />
+              <span className="text-sm text-amber-700 font-semibold">
+                {selectedRowKeys.length} selected
+              </span>
+            </div>
+          </div>
+
+          <Table
+            rowSelection={rowSelection}
+            columns={getContractColumns(true)}
+            dataSource={sortedFilteredContracts}
+            loading={contractsLoading}
+            pagination={false}
+            scroll={{ y: 500, x: 1500 }}
+            rowKey="key"
+            onRow={(record) => ({
+              onDoubleClick: () => openEditSalesContract(record),
+            })}
+            rowClassName={() => "cursor-pointer"}
+            className="[&_.ant-table-cell]:!px-2 [&_.ant-table-cell]:!py-1"
+            size="small"
+          />
+        </Card>
+
+        <div className="flex justify-end gap-2 mt-4">
+          <Button
+            onClick={closeModal}
+            className="border-amber-400 text-amber-700 hover:bg-amber-100"
+          >
+            Cancel
+          </Button>
+          <Button
+            type="primary"
+            disabled={selectedRowKeys.length === 0}
+            className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+            onClick={() => setIsConfirmDateModalOpen(true)}
+          >
+            {modalMode === "edit"
+              ? "Update Purchase Order"
+              : "Create Purchase Order"}
+          </Button>
+        </div>
+      </Modal>
+
+      {/* ── View Modal ── */}
+      <Modal
+        title={
+          <span className="text-amber-700 text-2xl font-semibold">
+            View Purchase Order
+          </span>
+        }
+        open={modalMode === "view"}
+        onCancel={closeModal}
+        footer={null}
+        width={1400}
+      >
+        {selectedRecord && (
+          <>
+            <Card
+              size="small"
+              style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
+              bodyStyle={{ padding: 12 }}
+            >
+              <Row gutter={16}>
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Order No</div>
+                  <div className="text-amber-800 font-semibold">
+                    {selectedRecord.order_number}
+                  </div>
+                </Col>
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Plant</div>
+                  <div className="text-amber-800 font-semibold">
+                    {selectedRecord.plant_name}
+                  </div>
+                </Col>
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Supplier</div>
+                  <div className="text-amber-800 font-semibold">
+                    {selectedRecord.vendor_name}
+                  </div>
+                </Col>
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Status</div>
+                  <div>{renderStatusBadge(selectedRecord.status)}</div>
+                </Col>
+              </Row>
+              <Row gutter={16} className="mt-3">
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Total Qty</div>
+                  <div className="text-amber-800 font-semibold">
+                    {selectedRecord.total_qty_all_items || 0}
+                  </div>
+                </Col>
+                <Col span={6}>
+                  <div className="text-sm text-gray-500">Total Amount (₹)</div>
+                  <div className="text-amber-800 font-semibold">
+                    ₹
+                    {Number(
+                      selectedRecord.grand_total ||
+                        selectedRecord.total_amount ||
+                        0,
+                    ).toLocaleString()}
+                  </div>
+                </Col>
+              </Row>
+            </Card>
+
+            <Card
+              size="small"
+              style={{ border: "1px solid #FDE68A" }}
+              bodyStyle={{ padding: 12 }}
+            >
+              <h6 className="text-amber-500 mb-2">Linked Sale Contracts</h6>
+              <Table
+                columns={getContractColumns(false)}
+                dataSource={(
+                  selectedRecord.sale_contracts ||
+                  selectedRecord.sales_contracts ||
+                  selectedRecord.sales_contracts_details ||
+                  selectedRecord.contracts ||
+                  []
+                ).map(mapContractRecord)}
+                pagination={false}
+                scroll={{ y: 500, x: 1500 }}
+                rowKey="key"
+                onRow={(record) => ({
+                  onDoubleClick: () => openEditSalesContract(record),
+                })}
+                rowClassName={getContractRowClassName}
+                className="[&_.ant-table-cell]:!px-2 [&_.ant-table-cell]:!py-1 [&_tr.contract-row-released_td]:!bg-red-100 [&_tr.contract-row-released:hover_td]:!bg-red-200 [&_tr.contract-row-placed_td]:!bg-green-100 [&_tr.contract-row-placed:hover_td]:!bg-green-200"
+                size="small"
+              />
+            </Card>
+          </>
+        )}
+      </Modal>
+
+      {/* ── Sales Contract Edit Modal — full form, same as SalesSouda.jsx ── */}
+      <Modal
+        zIndex={1100}
+        title={
+          <span className="text-amber-700 text-2xl font-semibold">
+            {isContractReadOnly
+              ? "View Sales Contract"
+              : "Edit Sales Contract (Double Click)"}
+          </span>
+        }
+        open={isContractEditModalOpen}
+        onCancel={() => {
+          setIsContractEditModalOpen(false);
+          contractForm.resetFields();
+          setContractEditingRecord(null);
+          setEditItemDropdownIndex(null);
+        }}
+        footer={null}
+        width={1800}
       >
         <Form
+          form={contractForm}
           layout="vertical"
-          form={addForm}
-          onFinish={(vals) => handleFormSubmit(vals, "add")}
+          disabled={isContractReadOnly}
+          onFinish={handleEditSalesContractFinish}
+          onValuesChange={handleContractEditValuesChange}
         >
-          <Form.Item noStyle shouldUpdate>
-            {() => renderFormFields(addForm, false)}
+          <Card
+            size="small"
+            style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
+            styles={{ body: { padding: "2px 12px" } }}
+          >
+            <h6 className="text-amber-500">Basic Information</h6>
+            <Row gutter={4}>
+              <Col span={4}>
+                <Form.Item
+                  label={<span className="text-amber-700">Customer Name</span>}
+                  name="customerId"
+                  rules={[{ required: true, message: "Select customer" }]}
+                >
+                  <Select
+                    placeholder="Select Customer"
+                    showSearch
+                    optionFilterProp="children"
+                    onChange={(customerId) => {
+                      const selectedCustomer = customers.find(
+                        (c) => c.customer_id === customerId,
+                      );
+                      if (selectedCustomer) {
+                        contractForm.setFieldsValue({
+                          customerAddress: [selectedCustomer.city]
+                            .filter(Boolean)
+                            .join(", "),
+                        });
+                      }
+                    }}
+                  >
+                    {customers.map((c) => (
+                      <Select.Option
+                        key={c.customer_id}
+                        value={c.customer_id}
+                        label={c.business_name}
+                      >
+                        {c.business_name}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+              <Col span={3}>
+                <Form.Item
+                  label={
+                    <span className="text-amber-700">Customer Location</span>
+                  }
+                  name="customerAddress"
+                >
+                  <Input disabled />
+                </Form.Item>
+              </Col>
+              <Col span={3}>
+                <Form.Item
+                  label={<span className="text-amber-700">Plant Name</span>}
+                  name="plantId"
+                  rules={[{ required: true, message: "Select Plant Name" }]}
+                >
+                  <Select
+                    placeholder="Select Plant"
+                    showSearch
+                    optionFilterProp="children"
+                    onChange={async (plantId) => {
+                      setSelectedPlantId(plantId);
+                      try {
+                        const products = await getProductByplant(plantId);
+                        setVendorProductsMap({ [plantId]: products || [] });
+                      } catch (err) {
+                        console.error("Product API Error:", err);
+                      }
+                    }}
+                  >
+                    {plants.map((plant) => (
+                      <Select.Option
+                        key={plant.plant_id}
+                        value={plant.plant_id}
+                      >
+                        {plant.plant_name}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+
+              <Col span={3}>
+                <Form.Item
+                  label={<span className="text-amber-700">Broker Name</span>}
+                  name="brokerName"
+                  rules={[{ required: true, message: "Select Broker Name" }]}
+                >
+                  <Select
+                    placeholder="Select Broker"
+                    showSearch
+                    optionFilterProp="children"
+                    labelInValue
+                    onChange={(option) => {
+                      if (option?.value === "direct") {
+                        contractForm.setFieldsValue({
+                          brokerId: null,
+                          brokerName: { value: "direct", label: "Direct" },
+                        });
+                      } else {
+                        const firstWord = option.label?.split(" ")[0] || "";
+                        contractForm.setFieldsValue({
+                          brokerId: option.value,
+                          brokerName: {
+                            value: option.value,
+                            label: firstWord,
+                          },
+                        });
+                      }
+                    }}
+                  >
+                    <Select.Option key="direct" value="direct">
+                      Direct
+                    </Select.Option>
+                    {brokers.map((broker) => (
+                      <Select.Option key={broker.id} value={broker.id}>
+                        {broker.name}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+                <Form.Item name="brokerId" hidden>
+                  <Input />
+                </Form.Item>
+              </Col>
+
+              <Col span={2}>
+                <Form.Item
+                  label={<span className="text-amber-700">Passing Weight</span>}
+                  name="contratGrossWeight"
+                  rules={[
+                    {
+                      required: true,
+                      message: "Select Passing Weight",
+                    },
+                  ]}
+                >
+                  <Select
+                    placeholder="Select Passing Weight"
+                    showSearch
+                    optionFilterProp="children"
+                  >
+                    <Select.Option value="loose">Loose</Select.Option>
+                    {passingWeights.map((weight) => (
+                      <Select.Option key={weight} value={weight}>
+                        {weight} Ton
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+
+              <Col span={2}>
+                <Form.Item
+                  label={<span className="text-amber-700">Contract Date</span>}
+                  name="soudaDate"
+                  rules={[{ required: true }]}
+                >
+                  <AppDatePicker
+                    ref={contractDateRef}
+                    disabledDate={(current) => {
+                      if (current && current.isAfter(dayjs(), "day"))
+                        return true;
+                      return createFinancialYearDisabledDate(selectedFY)(
+                        current,
+                      );
+                    }}
+                    onTabComplete={() => {
+                      setTimeout(() => validFromRef.current?.focus(), 50);
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={2}>
+                <Form.Item
+                  label={<span className="text-amber-700">Valid From</span>}
+                  name="startDate"
+                >
+                  <AppDatePicker
+                    ref={validFromRef}
+                    disabledDate={createFinancialYearDisabledDate(selectedFY)}
+                    onTabComplete={() => {
+                      setTimeout(() => validToRef.current?.focus(), 50);
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={2}>
+                <Form.Item
+                  label={<span className="text-amber-700">Valid To</span>}
+                  name="endDate"
+                  rules={[
+                    {
+                      validator: (_, value) => {
+                        const fromDate =
+                          contractForm.getFieldValue("startDate");
+                        if (
+                          value &&
+                          fromDate &&
+                          dayjs(value).isBefore(dayjs(fromDate), "day")
+                        ) {
+                          return Promise.reject(
+                            "Valid To, Valid From se pehle nahi ho sakta!",
+                          );
+                        }
+                        return Promise.resolve();
+                      },
+                    },
+                  ]}
+                >
+                  <AppDatePicker
+                    ref={validToRef}
+                    disabledDate={(current) => {
+                      const fromDate = contractForm.getFieldValue("startDate");
+                      if (
+                        fromDate &&
+                        current &&
+                        current.isBefore(dayjs(fromDate), "day")
+                      ) {
+                        return true;
+                      }
+                      return createFinancialYearDisabledDate(selectedFY)(
+                        current,
+                      );
+                    }}
+                    onTabComplete={() => {
+                      setEditItemDropdownIndex(0);
+                      setTimeout(() => {
+                        const selectEl = itemRefs.current[0];
+                        selectEl?.focus();
+                        const inputEl =
+                          selectEl?.nativeElement?.querySelector("input");
+                        inputEl?.focus();
+                      }, 100);
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={2}>
+                <Form.Item
+                  label={<span className="text-amber-700">Status</span>}
+                  name="status"
+                  rules={[{ required: true }]}
+                >
+                  <Select placeholder="Select Status">
+                    {statusOptions.map((s) => (
+                      <Select.Option key={s} value={s}>
+                        {s}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+            </Row>
+          </Card>
+
+          <Card
+            size="small"
+            style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
+            styles={{ body: { padding: "0px 12px" } }}
+          >
+            <ItemsTable
+              form={contractForm}
+              allowRemove={!isContractReadOnly}
+              allowAdd={!isContractReadOnly}
+              productList={vendorProductsMap[selectedPlantId] || []}
+              openItemIndex={editItemDropdownIndex}
+              setOpenItemIndex={setEditItemDropdownIndex}
+            />
+          </Card>
+
+          <Card
+            size="small"
+            style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
+            styles={{ body: { padding: "6px 12px 0px 12px" } }}
+          >
+            <Row gutter={8}>
+              <Col span={5}>
+                <span className="text-amber-700 font-bold text-2xl">
+                  Gross Total
+                </span>
+              </Col>
+              <Col span={2}>
+                <Form.Item name={["orderTotals", "totalQty"]}>
+                  <Input disabled />
+                </Form.Item>
+              </Col>
+              <Col span={3}></Col>
+              <Col span={1}>
+                <Form.Item name={["orderTotals", "totalWeightTon"]}>
+                  <Input disabled />
+                </Form.Item>
+              </Col>
+              <Col span={5}></Col>
+
+              <Col span={2}>
+                <Form.Item name={["orderTotals", "totalAmount"]}>
+                  <InputNumber
+                    className="w-full!"
+                    disabled
+                    precision={2}
+                    formatter={(v) =>
+                      v !== undefined && v !== null
+                        ? Number(v).toFixed(2)
+                        : "0.00"
+                    }
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={2}>
+                <Form.Item name={["orderTotals", "totalGSTAmount"]}>
+                  <InputNumber
+                    className="w-full!"
+                    disabled
+                    precision={2}
+                    formatter={(v) =>
+                      v !== undefined && v !== null
+                        ? Number(v).toFixed(2)
+                        : "0.00"
+                    }
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={1}></Col>
+
+              <Col span={2}>
+                <Form.Item name={["orderTotals", "grossAmount"]}>
+                  <InputNumber
+                    className="w-full!"
+                    disabled
+                    precision={2}
+                    formatter={(v) =>
+                      v !== undefined && v !== null
+                        ? Number(v).toFixed(2)
+                        : "0.00"
+                    }
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
+          </Card>
+
+          <div className="flex justify-end gap-2">
+            <Button
+              onClick={() => {
+                setIsContractEditModalOpen(false);
+                contractForm.resetFields();
+                setContractEditingRecord(null);
+                setEditItemDropdownIndex(null);
+              }}
+            >
+              {isContractReadOnly ? "Close" : "Cancel"}
+            </Button>
+            {!isContractReadOnly && (
+              <Button
+                type="primary"
+                htmlType="submit"
+                loading={contractSubmitting}
+                className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+              >
+                Save Contract Changes
+              </Button>
+            )}
+          </div>
+        </Form>
+      </Modal>
+
+      {/* ── Assign Transport Vehicle Modal ── */}
+      <Modal
+        title={
+          <span className="text-amber-700 text-xl font-semibold">
+            Assign Transport Vehicle
+          </span>
+        }
+        open={isAssignModalOpen}
+        onCancel={() => setIsAssignModalOpen(false)}
+        footer={null}
+        width={600}
+      >
+        <Form form={assignForm} layout="vertical" onFinish={handleAssignSubmit}>
+          <Form.Item
+            label="Transporter"
+            name="transporterId"
+            rules={[{ required: true, message: "Please select a transporter" }]}
+          >
+            <Select
+              placeholder="Select Transporter"
+              showSearch
+              optionFilterProp="children"
+            >
+              {transporters.map((t) => (
+                <Option key={t.id} value={t.id}>
+                  {t.registered_name || t.name}
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item
+            label="Vehicle"
+            name="vehicleId"
+            rules={[{ required: true, message: "Please select a vehicle" }]}
+          >
+            <Select
+              placeholder="Select Vehicle"
+              showSearch
+              optionFilterProp="children"
+            >
+              {vehicles.map((v) => (
+                <Option key={v.id} value={v.id}>
+                  {v.vehicle_number || v.number}
+                </Option>
+              ))}
+            </Select>
           </Form.Item>
 
           <div className="flex justify-end gap-2 mt-4">
-            <Button onClick={() => setIsAddModalOpen(false)}>Cancel</Button>
+            <Button onClick={() => setIsAssignModalOpen(false)}>Cancel</Button>
             <Button
               type="primary"
               htmlType="submit"
-              className="bg-amber-500 border-none"
+              loading={assignSubmitting}
+              className="!bg-amber-500 !hover:bg-amber-600 !border-none"
             >
-              Add
+              Assign
             </Button>
           </div>
         </Form>
       </Modal>
 
-      {/* Edit Modal */}
+      {/* ── Send Report to WhatsApp Group Modal ── */}
       <Modal
         title={
-          <span className="text-amber-700 text-2xl font-semibold">
-            Edit Purchase Indent
+          <span className="text-amber-700 text-xl font-semibold">
+            Send Report to WhatsApp Group
           </span>
         }
-        open={isEditModalOpen}
-        onCancel={() => setIsEditModalOpen(false)}
+        open={isWhatsappModalOpen}
+        onCancel={() => setIsWhatsappModalOpen(false)}
         footer={null}
-        width={1100}
+        width={600}
       >
         <Form
+          form={whatsappForm}
           layout="vertical"
-          form={editForm}
-          onFinish={(vals) => handleFormSubmit(vals, "edit")}
+          onFinish={handleWhatsappSubmit}
         >
-          <Form.Item noStyle shouldUpdate>
-            {() => renderFormFields(editForm, false)}
+          <Form.Item
+            label="WhatsApp Group"
+            name="groupId"
+            rules={[
+              { required: true, message: "Please select a WhatsApp group" },
+            ]}
+          >
+            <Select
+              placeholder="Select WhatsApp Group"
+              showSearch
+              optionFilterProp="children"
+            >
+              {whatsappGroups.map((g) => (
+                <Option key={g.id} value={g.id}>
+                  {g.group_name || g.name}
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          <Form.Item
+            label="Message"
+            name="message"
+            rules={[{ required: true, message: "Please enter your message" }]}
+          >
+            <Input.TextArea rows={6} placeholder="Enter message to send..." />
           </Form.Item>
 
           <div className="flex justify-end gap-2 mt-4">
-            <Button onClick={() => setIsEditModalOpen(false)}>Cancel</Button>
+            <Button onClick={() => setIsWhatsappModalOpen(false)}>
+              Cancel
+            </Button>
             <Button
               type="primary"
               htmlType="submit"
-              className="bg-amber-500 border-none"
+              loading={whatsappSubmitting}
+              className="!bg-amber-500 !hover:bg-amber-600 !border-none"
             >
-              Update
+              Send Report
             </Button>
           </div>
         </Form>
       </Modal>
 
-      {/* View Modal */}
+      {/* ── Confirm Created Date Modal ── */}
       <Modal
         title={
-          <span className="text-amber-700 text-2xl font-semibold">
-            View Purchase Indent
+          <span className="text-amber-700 text-xl font-semibold">
+            Confirm Created Date
           </span>
         }
-        open={isViewModalOpen}
-        onCancel={() => setIsViewModalOpen(false)}
+        open={isConfirmDateModalOpen}
+        onCancel={() => setIsConfirmDateModalOpen(false)}
         footer={null}
-        width={1100}
+        width={400}
       >
-       <Form layout="vertical" form={viewForm}>
-  {renderFormFields(viewForm, true)}
-</Form>
+        <div className="mb-4">
+          <label className="block text-sm text-gray-600 mb-1">
+            Created Date
+          </label>
+          <AppDatePicker
+            value={poCreatedDate}
+            onChange={(date) => setPoCreatedDate(date || dayjs())}
+          />
+        </div>
 
+        <div className="flex justify-end gap-2 mt-4">
+          <Button onClick={() => setIsConfirmDateModalOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="primary"
+            loading={submitting}
+            onClick={handleSubmitSelection}
+            className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+          >
+            Confirm & Submit
+          </Button>
+        </div>
+      </Modal>
+
+      {/* ── Add Vehicle Number Modal ── */}
+      <Modal
+        title={
+          <span className="text-amber-700 text-xl font-semibold">
+            Add/Edit Number of Vehicles
+          </span>
+        }
+        open={vehicleModalOpen}
+        onCancel={() => setVehicleModalOpen(false)}
+        footer={null}
+        width={400}
+      >
+        <div className="mb-4">
+          <label className="block text-sm text-gray-600 mb-1">
+            Number of Vehicles
+          </label>
+          <InputNumber
+            className="w-full font-medium"
+            min={1}
+            value={vehicleCountInput}
+            onChange={setVehicleCountInput}
+            placeholder="Enter number of vehicles"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 mt-4">
+          <Button onClick={() => setVehicleModalOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="primary"
+            onClick={handleSaveVehicleCount}
+            className="!bg-amber-500 !hover:bg-amber-600 !border-none"
+          >
+            Save
+          </Button>
+        </div>
+      </Modal>
+
+      {/* Extend Particular Sale Contract Modal */}
+      <Modal
+        open={extendSingleModal.open}
+        onCancel={() =>
+          setExtendSingleModal((prev) => ({ ...prev, open: false }))
+        }
+        footer={[
+          <Button
+            key="cancel"
+            onClick={() =>
+              setExtendSingleModal((prev) => ({ ...prev, open: false }))
+            }
+            className="border-gray-300!"
+          >
+            Cancel
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            loading={extendingLoading}
+            className="bg-amber-500! hover:bg-amber-600! border-none! text-white! font-semibold"
+            onClick={handleExtendAndRelease}
+          >
+            Extend & Release
+          </Button>,
+        ]}
+        width={460}
+        centered
+        title={
+          <div className="flex items-center gap-2">
+            <span className="text-amber-700 text-lg font-bold">
+              Extend Sale Contract
+            </span>
+            <Tag color="blue" className="font-bold">
+              {extendSingleModal.contractNumber}
+            </Tag>
+          </div>
+        }
+      >
+        <div className="py-2 space-y-4">
+          <p className="text-xs text-gray-600">
+            This sale contract requires a validity date extension before it can be released.
+          </p>
+
+          <div className="bg-amber-50/70 border border-amber-200 rounded p-3 text-xs space-y-1">
+            <div className="text-amber-900">
+              <span className="font-semibold text-gray-700">Contract No:</span>{" "}
+              <span className="font-bold">
+                {extendSingleModal.contractNumber}
+              </span>
+            </div>
+            {extendSingleModal.customerName && (
+              <div className="text-amber-900">
+                <span className="font-semibold text-gray-700">Customer:</span>{" "}
+                {extendSingleModal.customerName}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-gray-700 mb-1">
+              Extend Validity Upto <span className="text-red-500">*</span>
+            </label>
+            <AppDatePicker
+              className="w-full!"
+              style={{ width: "100%" }}
+              value={extendSingleModal.extendedUpto}
+              onChange={(date) =>
+                setExtendSingleModal((prev) => ({
+                  ...prev,
+                  extendedUpto: date,
+                }))
+              }
+              placeholder="Select extended date"
+            />
+          </div>
+        </div>
       </Modal>
     </div>
   );

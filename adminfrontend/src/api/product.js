@@ -34,7 +34,10 @@ export const getHSNSACCodes = async () => {
   const res = await api.get("/product/hsn/");
   return res.data;
 };
-
+export const getSACCodes = async () => {
+  const res = await api.get("/product/sac/");
+  return res.data;
+};
 // add more product related api here
 export const addproduct = async (payload) => {
   const { currentOrgId } = useSessionStore.getState();
@@ -69,6 +72,14 @@ export const updateProductById = async (payload,id) =>{
     params: { organisation: currentOrgId },
   })
 }
+
+export const deleteProductById = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/product/products/${id}/`, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
 export const getVendors = async () => {
   const { currentOrgId } = useSessionStore.getState();
   const res = await api.get("/vendors/vendors/", {
@@ -98,6 +109,13 @@ export const addProductUnitConversion = async (payload) => {
   return res.data;
 };
 
+export const deleteProductUnitConversion = async (conversionId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/product/product-unit-conversions/${conversionId}/`, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
 // product unit conversion reference units
 export const getProductReferenceUnits = async (productId) => {
   const { currentOrgId } = useSessionStore.getState();
@@ -160,3 +178,88 @@ export const getProductPrice = async (id) => {
 
   return res.data;
 };
+
+
+
+// price audit log of ONE item  (newest first)
+export const getProductPriceAuditLog = async (productId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get(`/product/products/${productId}/price-audit-log/`, {
+    params: { organisation: currentOrgId },
+  });
+  return Array.isArray(res.data) ? res.data : res.data?.results || [];
+};
+
+// price audit log list - optional filters: { product, source }
+//   source = PRODUCT_PRICE | PRICE_UPDATE_MASTER
+export const getPriceAuditLogs = async (filters = {}) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/product/price-audit-logs/", {
+    params: { organisation: currentOrgId, ...filters },
+  });
+  return Array.isArray(res.data) ? res.data : res.data?.results || [];
+};
+
+// unit master api
+export const getUnits = async () => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/product/unit-groups/", {  
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
+
+export const addUnit = async (payload) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.post("/product/unit-groups/", payload, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
+
+export const updateUnitById = async (payload, id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.put(`/product/unit-groups/${id}/`, payload, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
+export const deleteUnitById = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/product/unit-groups/${id}/`, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+}
+export const addProductgroupToHSN = async (payload,productId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.patch(`/product/product-groups/${productId}/`, payload, {
+    params: { organisation: currentOrgId, },
+  });
+  return res.data;
+}
+
+
+export const getProductGroupHSN = async (productId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get(`/product/product-groups/${productId}/tax-details/`, {
+    params: { organisation: currentOrgId, },
+  });
+  return res.data;
+}
+
+export const getproductGroupHSNList = async () => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get(`/product/product-groups/`, {
+    params: { organisation: currentOrgId, },
+  });
+  return res.data;
+}
+
+export const deleteProductGroup = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/product/product-groups/${id}/`, {
+    params: { organisation: currentOrgId }, 
+  });
+  return res.data;
+}

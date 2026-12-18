@@ -63,3 +63,18 @@ export const updateBrokerById = async (id, payload) => {
 
   return res.data;
 };
+// pasword send button api 
+export const sendBrokerPassword = async (id) => {
+  return request({
+    url: `/brokers/${id}/send-password/`,
+    method: "POST",
+  });
+};
+
+export const deleteBrokerById = async (id) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.delete(`/brokers/broker/${id}/`, {
+    params: { organisation: currentOrgId },
+  });
+  return res.data;
+};

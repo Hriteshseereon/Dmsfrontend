@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Table,
   Button,
@@ -11,6 +11,9 @@ import {
   Select,
   Upload,
   message,
+  Tag,
+  Tooltip,
+  Popconfirm,
 } from "antd";
 import {
   PlusOutlined,
@@ -18,6 +21,9 @@ import {
   EditOutlined,
   SearchOutlined,
   ReloadOutlined,
+  UploadOutlined,
+  SaveOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 import { API_BASE_URL } from "@/utils/config";
 import {
@@ -25,29 +31,84 @@ import {
   addAdminCustomer,
   updateAdminCustomer,
   getAdminCustomers,
+  sendCustomerCredential,
+  deleteAdminCustomer,
 } from "../../../../../../../api/customer";
+import { DatePicker } from "antd";
+import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
+import dayjs from "dayjs";
+
+import {
+  getCountryOptions,
+  getStateOptions,
+  getDistrictOptions,
+  getCityOptions,
+  getCountryIsoByName,
+  getStateIsoByName,
+} from "../../../../../../../utils/locationHelper";
+
+// ── Draft utilities ──────────────────────────────────────────────────────────
+// import {
+//   createDraft,
+//   saveDraft,
+//   loadDraft,
+//   deleteDraft,
+//   deserialiseDraftValues,
+// } from ";
 
 const { Option } = Select;
-
 const inputClass = "border-amber-400 h-8";
 const selectClass = "border-amber-400 h-8 w-full";
+
+// ── Auto-save interval (ms) ──────────────────────────────────────────────────
+const AUTOSAVE_DEBOUNCE_MS = 1500;
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 export default function CustomerTab() {
   const [data, setData] = useState([]);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [securityType, setSecurityType] = useState(null);
+  const [sendingId, setSendingId] = useState(null);
+
+  // ── location cascade ──
+  const [selCountryIso, setSelCountryIso] = useState(null);
+  const [selStateName, setSelStateName] = useState(null);
+  const [selStateIso, setSelStateIso] = useState(null);
+  const [selDistrict, setSelDistrict] = useState(null);
+  // ── draft state ──────────────────────────────────────────────────────────
+  /**
+   * activeDraftId: the localStorage key currently being auto-saved.
+   * null when editing an existing customer (no draft needed) or in view mode.
+   */
+
+  // Debounce timer ref
 
   const [form] = Form.useForm();
 
+  // check draft
+
+  // ── helpers ──────────────────────────────────────────────────────────────
+
+  const generatePassword = () => {
+    const chars =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let pass = "";
+    for (let i = 0; i < 8; i++) {
+      pass += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return pass;
+  };
+
   const fileFromUrl = (url) => {
     if (!url) return [];
-
-    // if backend already returns full URL → use it
     const finalUrl = url.startsWith("http") ? url : `${API_BASE_URL}${url}`;
-
     return [
       {
         uid: finalUrl,
@@ -58,7 +119,113 @@ export default function CustomerTab() {
     ];
   };
 
-  /* ================= FETCH ================= */
+  const handleBgValidFromChange = (date) => {
+    if (date) {
+      form.setFieldsValue({ bgValidUpto: dayjs(date).add(6, "month") });
+    }
+  };
+
+  const handlePdcIssueDateChange = (date) => {
+    if (date) {
+      form.setFieldsValue({ pdcValid: dayjs(date).add(6, "month") });
+    }
+  };
+  // handle functio for error messege showing
+  const handleFinishFailed = (errorInfo) => {
+    const errorFields = errorInfo.errorFields;
+
+    if (!errorFields.length) return;
+
+    // Extract field names
+    const missingFields = errorFields.map(
+      (field) => field.errors[0] || field.name[0],
+    );
+
+    // Show popup
+    message.error(
+      `Please fill required fields: ${missingFields.join(", ")}`,
+      4,
+    );
+
+    // Scroll to first error
+    form.scrollToField(errorFields[0].name);
+  };
+  // ── location handlers ─────────────────────────────────────────────────────
+
+  const handleCountryChange = (isoCode, option) => {
+    setSelCountryIso(isoCode);
+    setSelStateName(null);
+    setSelStateIso(null);
+    form.setFieldsValue({
+      country: option.label,
+      state: undefined,
+      district: undefined,
+      city: undefined,
+    });
+  };
+
+  const handleStateChange = (isoCode, option) => {
+    setSelStateName(option.label);
+    setSelStateIso(isoCode);
+    form.setFieldsValue({
+      state: option.label,
+      district: undefined,
+      city: undefined,
+    });
+  };
+
+  const handleDistrictChange = (value) => {
+    setSelDistrict(value);
+    form.setFieldsValue({ city: undefined });
+  };
+
+  // ── DRAFT: auto-save on field change ─────────────────────────────────────
+
+  /**
+   * Called by Form's onValuesChange.
+   * Only runs for new-customer forms (not edit/view).
+   */
+
+  // ── DRAFT: manual save ────────────────────────────────────────────────────
+
+  // ── DRAFT: continue (load into form) ─────────────────────────────────────
+
+  // ── DRAFT: discard after successful submit ────────────────────────────────
+
+  // ── close / reset modal ───────────────────────────────────────────────────
+
+  const closeModal = () => {
+    setOpen(false);
+    form.resetFields();
+    setSelCountryIso(null);
+    setSelStateName(null);
+    setSelStateIso(null);
+    setSelected(null);
+    setSecurityType(null);
+    // Do NOT clear activeDraftId here – the draft should persist until submitted
+  };
+
+  // ── close modal from draft table ─────────────────────────────────────────────
+
+  // delte the customer
+  const handleDeleteCustomer = async (customerId) => {
+    try {
+      await deleteAdminCustomer(customerId);
+      message.success("Customer deleted successfully");
+      fetchCustomers();
+    } catch (err) {
+      const status = err?.response?.status;
+      alert(`Customer is linked with other model Status: ${status}`); // temporary test
+      if (status === 400) {
+        message.error(
+          "Customer is linked with other records and cannot be deleted.",
+          5,
+        );
+      }
+    }
+  };
+  // ── FETCH ─────────────────────────────────────────────────────────────────
+
   const fetchCustomers = async () => {
     try {
       setLoading(true);
@@ -72,58 +239,130 @@ export default function CustomerTab() {
     }
   };
 
+  // ── useEffects ────────────────────────────────────────────────────────────
+
+  useEffect(() => {
+    if (open && !selected) {
+      const countryIso = getCountryIsoByName("India");
+      setSelCountryIso(countryIso);
+      form.setFieldsValue({ country: "India" });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!selected && open) {
+      // Only pre-fill password if form doesn't already have one (e.g. from draft restore)
+      const existing = form.getFieldValue("password");
+      if (!existing) {
+        form.setFieldsValue({ password: generatePassword() });
+      }
+    }
+  }, [open]);
+
   useEffect(() => {
     fetchCustomers();
   }, []);
 
-  /* ================= MAP API → FORM ================= */
+  // ── MAP API → FORM ────────────────────────────────────────────────────────
+
   const mapDetailsToForm = (details) => ({
-    customerCode: details.customer_code,
     name: details.customer_name,
     branchName: details.business_name,
     phoneNo: details.phone_number,
     mobileNo: details.mobile_number,
+    whatsappNo: details.whatsapp_number,
     email: details.email_address,
     type: details.customer_type,
     status: details.status,
-    contactPerson: details.contact_person,
+
     address: details.address,
+    address1: details.address_line1,
     country: details.country,
     state: details.state,
+    region: details.region,
     district: details.district,
     city: details.city,
     pinCode: details.pin_code,
     location: details.location,
-    creditFacility: details.credit_facility,
-    securityForCreditFacility:
-      details.security_for_credit || details.security_for_credit_facility,
-    advCheque: details.advance_cheque_no || details.adv_cheque,
-    amountLimit: details.amount_limit,
-    noDaysLimit: details.days_limit || details.no_days_limit,
-    noInvoiceLimit: details.invoice_limit || details.no_invoice_limit,
-    soudaLimit: details.souda_limit_ton || details.souda_limit,
-    gstNo: details.gst_number || details.gst_no,
-    tinNo: details.tin_number || details.tin_no,
-    panNo: details.pan_number || details.pan_no,
-    aadharNo: details.aadhaar_number || details.aadhar_no,
-    fssaiNo: details.fssai_number || details.fssai_no,
-    licenseNo: details.license_number || details.license_no,
-    tdsApplicable: details.tds_applicable ? "Yes" : "No",
-    billingType: details.billing_type,
 
-    // File mappings
-    gstDoc: fileFromUrl(details.gst_document || details.gst_doc),
-    panDoc: fileFromUrl(details.pan_document || details.pan_doc),
-    aadharDoc: fileFromUrl(details.aadhaar_document || details.aadhar_doc),
+    creditFacility: details.credit_facility,
+    securityForCreditFacility: details.security_for_credit,
+
+    advCheque: details.advance_cheque_no,
+
+    amountLimit: details.amount_limit,
+    noDaysLimit: details.days_limit,
+    noInvoiceLimit: details.invoice_limit,
+    soudaLimit: details.souda_limit_ton,
+
+    gstNo: details.gst_number,
+    tinNo: details.tin_number,
+    panNo: details.pan_number,
+    aadharNo: details.aadhaar_number,
+    fssaiNo: details.fssai_number,
+    licenseNo: details.license_number,
+
+    tdsApplicable: details.tds_applicable ? "Yes" : "No",
+    tdsRate: details.rate_of_tds,
+
+    bgBankName: details.bg_bank_name,
+    bgAmount: details.bg_amount,
+    bgNumber: details.bg_number,
+    bgDate: details.bg_date ? dayjs(details.bg_date, "DD-MM-YYYY") : null,
+    bgValidFrom: details.bg_valid_from
+      ? dayjs(details.bg_valid_from, "DD-MM-YYYY")
+      : null,
+    bgValidUpto: details.bg_valid_upto
+      ? dayjs(details.bg_valid_upto, "DD-MM-YYYY")
+      : null,
+
+    pdcBank: details.pdc_bank_name,
+    pdcNumberOfCheques: details.pdc_number_of_cheques,
+    pdcCheques: details.pdc_cheques || [],
+    pdcIssueDate: details.pdc_issue_date
+      ? dayjs(details.pdc_issue_date, "DD-MM-YYYY")
+      : null,
+
+    pdcDate: details.pdc_cheque_date
+      ? dayjs(details.pdc_cheque_date, "DD-MM-YYYY")
+      : null,
+    pdcValid: details.pdc_valid_upto
+      ? dayjs(details.pdc_valid_upto, "DD-MM-YYYY")
+      : null,
+
+    fdBank: details.fd_bank_name,
+    fdCheque: details.fd_cheque_number,
+    fdSecurity: details.fd_security_detail,
+    fdInterest: details.fd_rate_of_interest,
+    fdDate: details.fd_date ? dayjs(details.fd_date, "DD-MM-YYYY") : null,
+
+    collateralDetails: details.collateral_details,
+    collateralAddress: details.collateral_address,
+    collateralValue: details.collateral_market_value,
+
+    gstDoc: fileFromUrl(details.gst_document),
+    panDoc: fileFromUrl(details.pan_document),
+    aadharDoc: fileFromUrl(details.aadhaar_document),
+    bgDoc: fileFromUrl(details.bg_document),
   });
 
   const openCustomer = async (record, view = false) => {
     try {
       const id = record.customer_id || record.id;
       const details = await getAdminCustomerDetails(id);
+
       form.setFieldsValue(mapDetailsToForm(details));
+      setSecurityType(details.security_for_credit);
+
+      const countryIso = getCountryIsoByName(details.country);
+      const stateIso = getStateIsoByName(countryIso, details.state);
+      setSelCountryIso(countryIso);
+      setSelStateName(details.state || null);
+      setSelStateIso(stateIso);
+
       setSelected(details);
       setViewMode(view);
+      // editing existing customer — no draft tracking
       setOpen(true);
     } catch (err) {
       console.error(err);
@@ -131,70 +370,136 @@ export default function CustomerTab() {
     }
   };
 
-  /* ================= SAVE ================= */
+  // ── SAVE ──────────────────────────────────────────────────────────────────
+
   const handleSubmit = async (values) => {
     try {
       setLoading(true);
-      const payload = {
-        customer_name: values.name,
-        business_name: values.branchName,
-        phone_number: values.phoneNo,
-        mobile_number: values.mobileNo,
-        email_address: values.email,
-        customer_type: values.type,
-        status: values.status,
-        contact_person: values.contactPerson,
-        address: values.address,
-        country: values.country,
-        state: values.state,
-        district: values.district,
-        city: values.city,
-        pin_code: values.pinCode,
-        location: values.location,
-        credit_facility: values.creditFacility,
-        security_for_credit: values.securityForCreditFacility,
-        advance_cheque_no: values.advCheque,
-        amount_limit: Number(values.amountLimit) || 0,
-        days_limit: Number(values.noDaysLimit) || 0,
-        invoice_limit: Number(values.noInvoiceLimit) || 0,
-        souda_limit_ton: Number(values.soudaLimit) || 0,
-        gst_number: values.gstNo,
-        tin_number: values.tinNo,
-        pan_number: values.panNo,
-        aadhaar_number: values.aadharNo,
-        fssai_number: values.fssaiNo,
-        license_number: values.licenseNo,
-        tds_applicable: values.tdsApplicable === "Yes",
-        billing_type: values.billingType,
-      };
 
-      // Extract ID resiliently
-      const id =
-        selected?.customer_id || selected?.id || selected?.customerCode;
+      const formData = new FormData();
 
-      // Add ID to payload if updating (some APIs need it in body)
-      if (selected) {
-        payload.id = id;
-        payload.customer_id = id;
+      formData.append("customer_name", values.name);
+      formData.append("business_name", values.branchName);
+      formData.append("phone_number", values.phoneNo);
+      formData.append("mobile_number", values.mobileNo);
+      formData.append("whatsapp_number", values.whatsappNo);
+      formData.append("email_address", values.email);
+      if (values.password) formData.append("password", values.password);
+      formData.append("customer_type", values.type);
+      formData.append("status", values.status);
+
+      formData.append("address", values.address || "");
+      formData.append("address_line1", values.address1 || "");
+      formData.append("country", values.country || "");
+      formData.append("state", values.state || "");
+      formData.append("region", values.region || "");
+      formData.append("district", values.district || "");
+      formData.append("city", values.city || "");
+      formData.append("pin_code", values.pinCode);
+      formData.append("location", values.location || "");
+
+      formData.append("gst_number", values.gstNo);
+      formData.append("tin_number", values.tinNo);
+      formData.append("pan_number", values.panNo);
+      formData.append("aadhaar_number", values.aadharNo);
+      formData.append("fssai_number", values.fssaiNo);
+      formData.append("license_number", values.licenseNo);
+      formData.append("tds_applicable", values.tdsApplicable === "Yes");
+      formData.append("rate_of_tds", values.tdsRate || "1.50");
+
+      formData.append("credit_facility", values.creditFacility);
+      formData.append("security_for_credit", values.securityForCreditFacility);
+      formData.append("amount_limit", values.amountLimit || 0);
+      formData.append("days_limit", values.noDaysLimit || 0);
+      formData.append("invoice_limit", values.noInvoiceLimit || 0);
+      formData.append("souda_limit_ton", values.soudaLimit || 0);
+      formData.append("advance_cheque_no", values.advCheque || "");
+
+      if (values.securityForCreditFacility === "Bank Guarantee") {
+        formData.append("bg_bank_name", values.bgBankName);
+        formData.append(
+          "bg_date",
+          values.bgDate ? dayjs(values.bgDate).format("YYYY-MM-DD") : "",
+        );
+        formData.append("bg_amount", values.bgAmount);
+        formData.append("bg_number", values.bgNumber);
+        formData.append(
+          "bg_valid_from",
+          values.bgValidFrom
+            ? dayjs(values.bgValidFrom).format("YYYY-MM-DD")
+            : "",
+        );
+        formData.append(
+          "bg_valid_upto",
+          values.bgValidUpto
+            ? dayjs(values.bgValidUpto).format("YYYY-MM-DD")
+            : "",
+        );
+        if (values.bgDoc?.[0]?.originFileObj) {
+          formData.append("bg_document", values.bgDoc[0].originFileObj);
+        }
       }
 
-      // Handle File Uploads
+      if (values.securityForCreditFacility === "Post Dated Cheque") {
+        formData.append("pdc_bank_name", values.pdcBank);
+        formData.append(
+          "pdc_issue_date",
+          values.pdcIssueDate
+            ? dayjs(values.pdcIssueDate).format("YYYY-MM-DD")
+            : "",
+        );
+        formData.append(
+          "pdc_cheque_date",
+          values.pdcDate ? dayjs(values.pdcDate).format("YYYY-MM-DD") : "",
+        );
+        formData.append(
+          "pdc_number_of_cheques",
+          values.pdcNumberOfCheques || 0,
+        );
+
+        formData.append("pdc_cheques", JSON.stringify(values.pdcCheques || []));
+        formData.append(
+          "pdc_valid_upto",
+          values.pdcValid ? dayjs(values.pdcValid).format("YYYY-MM-DD") : "",
+        );
+      }
+
+      if (values.securityForCreditFacility === "Fixed Deposit") {
+        formData.append("fd_bank_name", values.fdBank);
+        formData.append(
+          "fd_date",
+          values.fdDate ? dayjs(values.fdDate).format("YYYY-MM-DD") : "",
+        );
+        formData.append("fd_cheque_number", values.fdCheque);
+        formData.append("fd_security_detail", values.fdSecurity);
+        formData.append("fd_rate_of_interest", values.fdInterest);
+      }
+
+      if (values.securityForCreditFacility === "Collateral") {
+        formData.append("collateral_details", values.collateralDetails);
+        formData.append("collateral_address", values.collateralAddress);
+        formData.append("collateral_market_value", values.collateralValue);
+      }
+
       if (values.gstDoc?.[0]?.originFileObj) {
-        payload.gst_document = values.gstDoc[0].originFileObj;
+        formData.append("gst_document", values.gstDoc[0].originFileObj);
       }
       if (values.panDoc?.[0]?.originFileObj) {
-        payload.pan_document = values.panDoc[0].originFileObj;
+        formData.append("pan_document", values.panDoc[0].originFileObj);
       }
       if (values.aadharDoc?.[0]?.originFileObj) {
-        payload.aadhaar_document = values.aadharDoc[0].originFileObj;
+        formData.append("aadhaar_document", values.aadharDoc[0].originFileObj);
       }
 
+      const id = selected?.customer_id;
+
       if (selected) {
-        await updateAdminCustomer(id, payload);
+        await updateAdminCustomer(id, formData);
         message.success("Customer Updated");
       } else {
-        await addAdminCustomer(payload);
+        await addAdminCustomer(formData);
         message.success("Customer Added");
+        // ✅ Delete draft on successful submit
       }
 
       setOpen(false);
@@ -203,17 +508,51 @@ export default function CustomerTab() {
       fetchCustomers();
     } catch (err) {
       console.error(err);
-      const errorMsg =
-        err.response?.data?.detail ||
-        err.response?.data?.message ||
-        "Save failed";
-      message.error(errorMsg);
+      message.error("Save failed");
     } finally {
       setLoading(false);
     }
   };
 
-  /* ================= TABLE ================= */
+  // ── send password ─────────────────────────────────────────────────────────
+
+  const handleSendPassword = async (record) => {
+    try {
+      const partnerId = record.customer_id || record.id;
+      setSendingId(partnerId);
+      await sendCustomerCredential({
+        partner_type: "customer",
+        partner_id: partnerId,
+      });
+      message.success("Mail successfully sent");
+      setData((prev) =>
+        prev.map((item) =>
+          (item.customer_id || item.id) === partnerId
+            ? { ...item, credentials_sent: true }
+            : item,
+        ),
+      );
+    } catch {
+      message.error("Failed to send mail");
+    } finally {
+      setSendingId(null);
+    }
+  };
+
+  // ── filter ────────────────────────────────────────────────────────────────
+
+  const getFilteredData = () => {
+    if (!search) return data;
+    const value = search.toLowerCase();
+    return data.filter((item) =>
+      Object.values(item).join(" ").toLowerCase().includes(value),
+    );
+  };
+
+  const handleReset = () => setSearch("");
+
+  // ── TABLE COLUMNS ─────────────────────────────────────────────────────────
+
   const columns = [
     {
       title: <span className="text-amber-700 font-semibold">Code</span>,
@@ -221,8 +560,10 @@ export default function CustomerTab() {
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Name</span>,
-      dataIndex: "customer_name",
+      title: (
+        <span className="text-amber-700 font-semibold">Business Name</span>
+      ),
+      dataIndex: "business_name",
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
     {
@@ -232,7 +573,7 @@ export default function CustomerTab() {
     },
     {
       title: <span className="text-amber-700 font-semibold">Mobile</span>,
-      dataIndex: "mobile_number",
+      dataIndex: "phone_number",
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
     {
@@ -243,7 +584,7 @@ export default function CustomerTab() {
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "status",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (_, record) => <ApprovalStatusTag record={record} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
@@ -257,21 +598,55 @@ export default function CustomerTab() {
             className="text-blue-500! cursor-pointer! text-base! hover:text-blue-600!"
             onClick={() => openCustomer(record, false)}
           />
+          <Popconfirm
+            title="Delete Customer"
+            description="This customer will be permanently deleted. Are you sure?"
+            onConfirm={() =>
+              handleDeleteCustomer(record.customer_id || record.id)
+            }
+            okText="Yes, Delete"
+            cancelText="Cancel"
+            okButtonProps={{ danger: true }}
+          >
+            <DeleteOutlined className="text-gray-500! cursor-pointer! text-base! hover:text-gray-700!" />
+          </Popconfirm>
         </div>
       ),
     },
+    {
+      title: <span className="text-amber-700 font-semibold">Password</span>,
+      render: (_, record) => {
+        const partnerId = record.customer_id || record.id;
+        return (
+          <Button
+            size="small"
+            type="primary"
+            disabled={record.credentials_sent}
+            loading={sendingId === partnerId}
+            className={
+              record.credentials_sent
+                ? "bg-green-500! border-none!"
+                : "bg-amber-500! border-none! hover:bg-amber-600!"
+            }
+            onClick={() => handleSendPassword(record)}
+          >
+            {record.credentials_sent ? "Sent" : "Send"}
+          </Button>
+        );
+      },
+    },
   ];
 
-  const filteredData = data.filter((c) =>
-    c.customer_name?.toLowerCase().includes(search.toLowerCase()),
-  );
+  const filteredData = getFilteredData();
 
-  /* ================= UI ================= */
+  // ── RENDER ────────────────────────────────────────────────────────────────
+
   return (
     <>
+      {/* ===== DRAFT TABLE ===== */}
+
       {/* ===== TOP BAR ===== */}
       <div className="flex justify-between items-center mb-3">
-        {/* Left: Search + Reset */}
         <div className="flex gap-2 items-center">
           <Input
             prefix={<SearchOutlined className="text-amber-500" />}
@@ -283,17 +658,13 @@ export default function CustomerTab() {
           />
           <Button
             icon={<ReloadOutlined />}
-            onClick={() => {
-              setSearch("");
-              fetchCustomers();
-            }}
+            onClick={handleReset}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
             Reset
           </Button>
         </div>
 
-        {/* Right: Add Customer */}
         <Button
           type="primary"
           icon={<PlusOutlined />}
@@ -301,7 +672,11 @@ export default function CustomerTab() {
           onClick={() => {
             setSelected(null);
             setViewMode(false);
+            setSecurityType(null);
+
             form.resetFields();
+            // non-admin records start Inactive until an admin approves them
+            form.setFieldsValue({ status: isAdmin ? "Active" : "Inactive" });
             setOpen(true);
           }}
         >
@@ -309,7 +684,7 @@ export default function CustomerTab() {
         </Button>
       </div>
 
-      {/* ===== TABLE CONTAINER ===== */}
+      {/* ===== CUSTOMER TABLE ===== */}
       <div className="border border-amber-300 rounded-lg p-4 shadow-md bg-white">
         <h2 className="text-lg font-semibold text-amber-700 mb-0">
           Customer Records
@@ -332,40 +707,40 @@ export default function CustomerTab() {
         open={open}
         footer={null}
         width={1200}
-        onCancel={() => {
-          setOpen(false);
-          form.resetFields();
-        }}
+        onCancel={closeModal}
         title={
-          <span className="text-amber-700 font-semibold text-lg">
-            {viewMode
-              ? "View Customer"
-              : selected
-                ? "Edit Customer"
-                : "Add Customer"}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-amber-700 font-semibold text-lg">
+              {viewMode
+                ? "View Customer"
+                : selected
+                  ? "Edit Customer"
+                  : "Add Customer"}
+            </span>
+
+            {/* Draft indicator — shown only for new-customer forms */}
+          </div>
         }
         styles={{
           body: { maxHeight: "75vh", overflowY: "auto", paddingRight: 8 },
         }}
       >
-        <Form form={form} layout="vertical" onFinish={handleSubmit}>
+        {/*
+         * onValuesChange triggers auto-save debounce every time any field
+         * in the form changes, including uploads and date pickers.
+         */}
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleSubmit}
+          onFinishFailed={handleFinishFailed}
+        >
           {/* ================= Customer Basic Details ================= */}
           <Card className="mb-4 border border-amber-200 rounded-lg">
             <h3 className="text-lg font-semibold text-amber-700 mb-3">
               Customer Basic Details
             </h3>
             <Row gutter={24}>
-              <Col span={6}>
-                <Form.Item label="Customer Code" name="customerCode">
-                  <Input
-                    className={inputClass}
-                    disabled
-                    placeholder="Auto-generated"
-                  />
-                </Form.Item>
-              </Col>
-
               <Col span={6}>
                 <Form.Item
                   label="Customer Name"
@@ -383,7 +758,13 @@ export default function CustomerTab() {
               </Col>
 
               <Col span={6}>
-                <Form.Item label="Business Name" name="branchName">
+                <Form.Item
+                  label="Business Name"
+                  name="branchName"
+                  rules={[
+                    { required: true, message: "Please enter business name" },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -432,6 +813,27 @@ export default function CustomerTab() {
                 </Form.Item>
               </Col>
 
+              <Col span={4}>
+                <Form.Item
+                  label="WhatsApp Number"
+                  name="whatsappNo"
+                  rules={[
+                    { required: true, message: "Please enter WhatsApp number" },
+                    {
+                      pattern: /^[6-9]\d{9}$/,
+                      message: "Enter a valid 10-digit WhatsApp number",
+                    },
+                  ]}
+                >
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="Enter WhatsApp number"
+                    maxLength={10}
+                  />
+                </Form.Item>
+              </Col>
+
               <Col span={6}>
                 <Form.Item
                   label="Email Address"
@@ -449,6 +851,24 @@ export default function CustomerTab() {
                 </Form.Item>
               </Col>
 
+              <Col span={6}>
+                <Form.Item
+                  label="Password"
+                  name="password"
+                  rules={
+                    selected
+                      ? []
+                      : [{ required: true, message: "Please enter password" }]
+                  }
+                >
+                  <Input.Password
+                    className={inputClass}
+                    disabled={viewMode || !!selected}
+                    placeholder="Enter password"
+                  />
+                </Form.Item>
+              </Col>
+
               <Col span={4}>
                 <Form.Item
                   label="Customer Type"
@@ -461,7 +881,6 @@ export default function CustomerTab() {
                     placeholder="Select type"
                   >
                     <Option value="Customer">Customer</Option>
-                    <Option value="Supplier">Supplier</Option>
                     <Option value="Both">Both</Option>
                   </Select>
                 </Form.Item>
@@ -472,10 +891,11 @@ export default function CustomerTab() {
                   label="Status"
                   name="status"
                   rules={[{ required: true, message: "Please select status" }]}
+                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
                 >
                   <Select
                     className={selectClass}
-                    disabled={viewMode}
+                    disabled={viewMode || !isAdmin}
                     placeholder="Select status"
                   >
                     <Option value="Active">Active</Option>
@@ -486,68 +906,110 @@ export default function CustomerTab() {
             </Row>
           </Card>
 
-          {/* ================= Contact & Address Details ================= */}
+          {/* ================= Address Details ================= */}
           <Card className="mb-4 border border-amber-200 rounded-lg">
             <h3 className="text-lg font-semibold text-amber-700 mb-3">
-              Contact & Address Details
+              Address Details
             </h3>
             <Row gutter={24}>
               <Col span={6}>
-                <Form.Item label="Contact Person" name="contactPerson">
+                <Form.Item label="Address Line 1" name="address1">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
-                    placeholder="Enter contact person"
+                    placeholder="Enter address line 1"
                   />
                 </Form.Item>
               </Col>
 
               <Col span={6}>
-                <Form.Item label="Address" name="address">
+                <Form.Item label="Address Line 2" name="address">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
-                    placeholder="Enter address"
+                    placeholder="Enter address line 2"
                   />
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="Country" name="country">
-                  <Input
-                    className={inputClass}
+                <Form.Item
+                  label="Country"
+                  name="country"
+                  rules={[{ required: true, message: "Please select country" }]}
+                >
+                  <Select
+                    className={selectClass}
                     disabled={viewMode}
-                    placeholder="Enter country"
+                    placeholder="Select country"
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCountryOptions()}
+                    onChange={handleCountryChange}
                   />
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="State" name="state">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter state"
+                <Form.Item
+                  label="State"
+                  name="state"
+                  rules={[{ required: true, message: "Please select state" }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selCountryIso}
+                    placeholder={
+                      selCountryIso ? "Select state" : "Select country first"
+                    }
+                    showSearch
+                    optionFilterProp="label"
+                    value={selStateIso}
+                    options={getStateOptions(selCountryIso)}
+                    onChange={handleStateChange}
                   />
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="District" name="district">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter district"
+                <Form.Item
+                  label="District"
+                  name="district"
+                  rules={[
+                    { required: true, message: "Please select district" },
+                  ]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selStateName}
+                    placeholder={
+                      selStateName ? "Select district" : "Select state first"
+                    }
+                    showSearch
+                    optionFilterProp="label"
+                    options={getDistrictOptions(selStateName)}
+                    onChange={handleDistrictChange}
                   />
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="City" name="city">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter city"
+                <Form.Item
+                  label="City"
+                  name="city"
+                  rules={[
+                    { required: true, message: "Please select or type city" },
+                  ]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selDistrict}
+                    placeholder={
+                      selDistrict ? "Select city" : "Select district first"
+                    }
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCityOptions(selStateName, selDistrict)}
                   />
                 </Form.Item>
               </Col>
@@ -574,7 +1036,7 @@ export default function CustomerTab() {
               </Col>
 
               <Col span={4}>
-                <Form.Item label="Location" name="location">
+                <Form.Item label="Google Location" name="location">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -582,6 +1044,396 @@ export default function CustomerTab() {
                   />
                 </Form.Item>
               </Col>
+
+              <Col span={4}>
+                <Form.Item label="Region" name="region">
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="Enter Region"
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
+          </Card>
+
+          <Card className="mb-4 border border-amber-200 rounded-lg">
+            <h3 className="text-lg font-semibold text-amber-700 mb-3">
+              Security for Credit
+            </h3>
+            <Row gutter={24}>
+              <Col span={5}>
+                <Form.Item
+                  label="Security for Credit"
+                  name="securityForCreditFacility"
+                  rules={[
+                    { required: true, message: "Please select security type" },
+                  ]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode}
+                    placeholder="Select security"
+                    onChange={(value) => setSecurityType(value)}
+                  >
+                    <Option value="Bank Guarantee">Bank Guarantee</Option>
+                    <Option value="Post Dated Cheque">Post Dated Cheque</Option>
+                    <Option value="Fixed Deposit">Fixed Deposit</Option>
+                    <Option value="Collateral">Collateral</Option>
+                    <Option value="None">None</Option>
+                  </Select>
+                </Form.Item>
+              </Col>
+
+              {/* ── Bank Guarantee ── */}
+              {securityType === "Bank Guarantee" && (
+                <>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Bank Name"
+                      name="bgBankName"
+                      rules={[{ required: true, message: "Enter Bank Name" }]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Date"
+                      name="bgDate"
+                      rules={[{ required: true, message: "Enter Date" }]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Bank Guarantee Amount"
+                      name="bgAmount"
+                      rules={[{ required: true, message: "Enter BG amount" }]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Bank Guarantee Number"
+                      name="bgNumber"
+                      rules={[{ required: true, message: "Enter BG Number" }]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Valid From"
+                      name="bgValidFrom"
+                      rules={[{ required: true, message: "Select Date" }]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                        onChange={handleBgValidFromChange}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Valid Upto"
+                      name="bgValidUpto"
+                      rules={[{ required: true, message: "Select date" }]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Upload Document"
+                      name="bgDoc"
+                      valuePropName="fileList"
+                      getValueFromEvent={(e) =>
+                        Array.isArray(e) ? e : e?.fileList
+                      }
+                      rules={[{ required: true, message: "Please upload doc" }]}
+                    >
+                      <Upload
+                        beforeUpload={() => false}
+                        maxCount={1}
+                        listType="picture"
+                        disabled={viewMode}
+                      >
+                        <Button icon={<UploadOutlined />} block>
+                          Upload Document
+                        </Button>
+                      </Upload>
+                    </Form.Item>
+                  </Col>
+                </>
+              )}
+
+              {/* ── Post Dated Cheque ── */}
+              {securityType === "Post Dated Cheque" && (
+                <>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Bank Name"
+                      name="pdcBank"
+                      rules={[
+                        { required: true, message: "Please enter bank name" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={4}>
+                    <Form.Item
+                      label="Cheque Issue Date"
+                      name="pdcIssueDate"
+                      rules={[
+                        { required: true, message: "Select cheque issue date" },
+                      ]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                        onChange={handlePdcIssueDateChange}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={4}>
+                    <Form.Item
+                      label="Cheque Dated"
+                      name="pdcDate"
+                      rules={[
+                        { required: true, message: "Select cheque date" },
+                      ]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={4}>
+                    <Form.Item
+                      label="Valid Upto"
+                      name="pdcValid"
+                      rules={[
+                        { required: true, message: "Select valid upto date" },
+                      ]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Number of Cheques"
+                      name="pdcNumberOfCheques"
+                      rules={[
+                        { required: true, message: "Enter number of cheques" },
+                      ]}
+                    >
+                      <Input
+                        type="number"
+                        className={inputClass}
+                        disabled={viewMode}
+                        min={1}
+                        onChange={(e) => {
+                          const count = Number(e.target.value || 0);
+
+                          const existing =
+                            form.getFieldValue("pdcCheques") || [];
+
+                          const updated = Array.from(
+                            { length: count },
+                            (_, index) => ({
+                              cheque_number:
+                                existing[index]?.cheque_number || "",
+                              cheque_amount:
+                                existing[index]?.cheque_amount || "",
+                            }),
+                          );
+
+                          form.setFieldsValue({
+                            pdcCheques: updated,
+                          });
+                        }}
+                      />
+                    </Form.Item>
+                  </Col>
+
+                  <Form.List name="pdcCheques">
+                    {(fields) => (
+                      <>
+                        {fields.map(({ key, name, ...restField }, index) => (
+                          <React.Fragment key={key}>
+                            <Col span={4}>
+                              <Form.Item
+                                {...restField}
+                                label={`Cheque Number ${index + 1}`}
+                                name={[name, "cheque_number"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Enter cheque number",
+                                  },
+                                ]}
+                              >
+                                <Input
+                                  className={inputClass}
+                                  disabled={viewMode}
+                                />
+                              </Form.Item>
+                            </Col>
+
+                            <Col span={4}>
+                              <Form.Item
+                                {...restField}
+                                label={`Cheque Amount ${index + 1}`}
+                                name={[name, "cheque_amount"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Enter cheque amount",
+                                  },
+                                ]}
+                              >
+                                <Input
+                                  className={inputClass}
+                                  disabled={viewMode}
+                                />
+                              </Form.Item>
+                            </Col>
+                          </React.Fragment>
+                        ))}
+                      </>
+                    )}
+                  </Form.List>
+                </>
+              )}
+
+              {/* ── Fixed Deposit ── */}
+              {securityType === "Fixed Deposit" && (
+                <>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Bank Name"
+                      name="fdBank"
+                      rules={[{ required: true, message: "Enter bank name" }]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Date"
+                      name="fdDate"
+                      rules={[{ required: true, message: "Select date" }]}
+                    >
+                      <DatePicker
+                        className="w-full"
+                        format="DD-MM-YYYY"
+                        disabled={viewMode}
+                      />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Cheque/RTGS Number"
+                      name="fdCheque"
+                      rules={[
+                        { required: true, message: "Enter cheque number" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Security Detail/Narration"
+                      name="fdSecurity"
+                      rules={[
+                        { required: true, message: "Enter security detail" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Rate of Interest"
+                      name="fdInterest"
+                      rules={[
+                        { required: true, message: "Enter rate of interest" },
+                        {
+                          pattern: /^(100|[0-9]{1,2})(\.\d{1,2})?$/,
+                          message: "Enter a valid number between 0 and 100",
+                        },
+                      ]}
+                    >
+                      <Input
+                        className={inputClass}
+                        disabled={viewMode}
+                        placeholder="Enter %"
+                      />
+                    </Form.Item>
+                  </Col>
+                </>
+              )}
+
+              {/* ── Collateral ── */}
+              {securityType === "Collateral" && (
+                <>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Collateral Details"
+                      name="collateralDetails"
+                      rules={[
+                        { required: true, message: "Enter collateral details" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Address Details"
+                      name="collateralAddress"
+                      rules={[
+                        { required: true, message: "Enter address details" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={5}>
+                    <Form.Item
+                      label="Market Value"
+                      name="collateralValue"
+                      rules={[
+                        { required: true, message: "Enter market value" },
+                      ]}
+                    >
+                      <Input className={inputClass} disabled={viewMode} />
+                    </Form.Item>
+                  </Col>
+                </>
+              )}
             </Row>
           </Card>
 
@@ -592,7 +1444,13 @@ export default function CustomerTab() {
             </h3>
             <Row gutter={24}>
               <Col span={4}>
-                <Form.Item label="Credit Facility" name="creditFacility">
+                <Form.Item
+                  label="Credit Facility type"
+                  name="creditFacility"
+                  rules={[
+                    { required: true, message: "Please select security type" },
+                  ]}
+                >
                   <Select
                     className={selectClass}
                     disabled={viewMode}
@@ -606,47 +1464,28 @@ export default function CustomerTab() {
                 </Form.Item>
               </Col>
 
-              <Col span={6}>
+              <Col span={4}>
                 <Form.Item
-                  label="Security for Credit"
-                  name="securityForCreditFacility"
+                  label="Amount Limit"
+                  name="amountLimit"
+                  rules={[
+                    { required: true, message: "Please enter amount limit" },
+                  ]}
                 >
-                  <Select
-                    className={selectClass}
-                    disabled={viewMode}
-                    placeholder="Select security"
-                  >
-                    <Option value="Bank Guarantee">Bank Guarantee</Option>
-                    <Option value="Post Dated Cheque">Post Dated Cheque</Option>
-                    <Option value="Fixed Deposit">Fixed Deposit</Option>
-                    <Option value="Collateral">Collateral</Option>
-                    <Option value="None">None</Option>
-                  </Select>
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="Advance Cheque No" name="advCheque">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
-                    placeholder="Enter cheque number"
+                    placeholder="100.00"
                   />
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
-                <Form.Item label="Amount Limit" name="amountLimit">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter amount limit"
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="Days Limit" name="noDaysLimit">
+              <Col span={5}>
+                <Form.Item
+                  label="Days Limit (No of Days)"
+                  name="noDaysLimit"
+                  rules={[{ required: true, message: "Enter Number of Days" }]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -655,8 +1494,17 @@ export default function CustomerTab() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
-                <Form.Item label="Invoice Limit" name="noInvoiceLimit">
+              <Col span={5}>
+                <Form.Item
+                  label="Invoice Limit (No of Invoice)"
+                  name="noInvoiceLimit"
+                  rules={[
+                    {
+                      required: true,
+                      message: "Enter Number of invoice limit",
+                    },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -666,7 +1514,11 @@ export default function CustomerTab() {
               </Col>
 
               <Col span={4}>
-                <Form.Item label="Souda Limit (Ton)" name="soudaLimit">
+                <Form.Item
+                  label="Souda Limit (Ton)"
+                  name="soudaLimit"
+                  rules={[{ required: true, message: "Enter Souda Limit" }]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -688,9 +1540,7 @@ export default function CustomerTab() {
                   label="GST Number"
                   name="gstNo"
                   rules={[
-                    {
-                      message: "Enter a valid GST number",
-                    },
+                    { required: true, message: "Please enter GST number" },
                   ]}
                 >
                   <Input
@@ -709,23 +1559,28 @@ export default function CustomerTab() {
                   getValueFromEvent={(e) =>
                     Array.isArray(e) ? e : e?.fileList
                   }
+                  rules={[
+                    { required: true, message: "Please upload GST document" },
+                  ]}
                 >
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
                     disabled={viewMode}
                     listType="picture"
-                    onPreview={(file) => {
+                    onPreview={(file) =>
                       window.open(
                         file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
+                      )
+                    }
                   >
                     <Button
-                      className="w-full text-left bg-white border-amber-400"
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                      className="text-left bg-white border-amber-400"
                       disabled={viewMode}
                     >
-                      Select GST Doc
+                      Upload
                     </Button>
                   </Upload>
                 </Form.Item>
@@ -746,9 +1601,7 @@ export default function CustomerTab() {
                   label="PAN Number"
                   name="panNo"
                   rules={[
-                    {
-                      message: "Enter a valid PAN number",
-                    },
+                    { required: true, message: "Please enter PAN number" },
                   ]}
                 >
                   <Input
@@ -767,30 +1620,45 @@ export default function CustomerTab() {
                   getValueFromEvent={(e) =>
                     Array.isArray(e) ? e : e?.fileList
                   }
+                  rules={[
+                    { required: true, message: "Please upload PAN document" },
+                  ]}
                 >
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
                     disabled={viewMode}
                     listType="picture"
-                    onPreview={(file) => {
+                    onPreview={(file) =>
                       window.open(
                         file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
+                      )
+                    }
                   >
                     <Button
-                      className="w-full text-left bg-white border-amber-400"
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                      className="text-left bg-white border-amber-400"
                       disabled={viewMode}
                     >
-                      Select PAN Doc
+                      Upload
                     </Button>
                   </Upload>
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="Aadhar Number" name="aadharNo">
+                <Form.Item
+                  label="Aadhar Number"
+                  name="aadharNo"
+                  rules={[
+                    { required: true, message: "Please enter Aadhaar number" },
+                    {
+                      pattern: /^[0-9]{12}$/,
+                      message: "Enter a valid 12-digit Aadhaar number",
+                    },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -807,30 +1675,44 @@ export default function CustomerTab() {
                   getValueFromEvent={(e) =>
                     Array.isArray(e) ? e : e?.fileList
                   }
+                  rules={[
+                    {
+                      required: true,
+                      message: "Please upload Aadhaar document",
+                    },
+                  ]}
                 >
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
                     disabled={viewMode}
                     listType="picture"
-                    onPreview={(file) => {
+                    onPreview={(file) =>
                       window.open(
                         file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
+                      )
+                    }
                   >
                     <Button
-                      className="w-full text-left bg-white border-amber-400"
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                      className="text-left bg-white border-amber-400"
                       disabled={viewMode}
                     >
-                      Select Aadhar Doc
+                      Upload
                     </Button>
                   </Upload>
                 </Form.Item>
               </Col>
 
               <Col span={4}>
-                <Form.Item label="FSSAI Number" name="fssaiNo">
+                <Form.Item
+                  label="FSSAI Number"
+                  name="fssaiNo"
+                  rules={[
+                    { required: true, message: "Please enter FSSAI number" },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -839,8 +1721,8 @@ export default function CustomerTab() {
                 </Form.Item>
               </Col>
 
-              <Col span={4}>
-                <Form.Item label="License Number" name="licenseNo">
+              <Col span={5}>
+                <Form.Item label="Trade License Number" name="licenseNo">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -850,7 +1732,13 @@ export default function CustomerTab() {
               </Col>
 
               <Col span={4}>
-                <Form.Item label="TDS Applicable" name="tdsApplicable">
+                <Form.Item
+                  label="TDS Applicable"
+                  name="tdsApplicable"
+                  rules={[
+                    { required: true, message: "Please select TDS option" },
+                  ]}
+                >
                   <Select
                     className={selectClass}
                     disabled={viewMode}
@@ -863,15 +1751,12 @@ export default function CustomerTab() {
               </Col>
 
               <Col span={4}>
-                <Form.Item label="Billing Type" name="billingType">
-                  <Select
-                    className={selectClass}
-                    disabled={viewMode}
-                    placeholder="Select billing type"
-                  >
-                    <Option value="Regular">Regular</Option>
-                    <Option value="Provisional">Provisional</Option>
-                  </Select>
+                <Form.Item
+                  label="Rate of TDS"
+                  name="tdsRate"
+                  initialValue="0.10"
+                >
+                  <Input disabled />
                 </Form.Item>
               </Col>
             </Row>
@@ -881,10 +1766,7 @@ export default function CustomerTab() {
           {!viewMode && (
             <div className="flex justify-end gap-2 pt-2">
               <Button
-                onClick={() => {
-                  setOpen(false);
-                  form.resetFields();
-                }}
+                onClick={closeModal}
                 className="border-amber-500! text-amber-700! hover:bg-amber-100!"
               >
                 Cancel

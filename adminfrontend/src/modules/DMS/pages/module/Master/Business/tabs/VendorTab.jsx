@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState, useCallback } from "react";
 import {
   Table,
   Button,
@@ -13,6 +13,11 @@ import {
   InputNumber,
   message,
   Upload,
+  Tag,
+  Tooltip,
+  Popconfirm,
+  Empty,
+  Typography,
 } from "antd";
 import {
   PlusOutlined,
@@ -21,71 +26,101 @@ import {
   SearchOutlined,
   ReloadOutlined,
   MinusCircleOutlined,
+  UploadOutlined,
+  SaveOutlined,
+  FileTextOutlined,
+  ClockCircleOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
+import relativeTime from "dayjs/plugin/relativeTime";
+
+dayjs.extend(relativeTime);
 
 import {
   getVendors,
-  addvendor,
   createVendor,
   updateVendor,
   getVendorDetailsByid,
+  getCompanyGroupDropdown,
+  deleteVendor,
 } from "../../../../../../../api/bussinesspatnr";
+import {
+  getCountryOptions,
+  getStateOptions,
+  getDistrictOptions,
+  getCityOptions,
+  getCountryIsoByName,
+  getStateIsoByName,
+} from "../../../../../../../utils/locationHelper";
+import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
+import { useAuth } from "../../../../../../../context/AuthContext";
+
+import { API_BASE_URL } from "@/utils/config";
 
 const { Option } = Select;
-import { API_BASE_URL } from "@/utils/config";
+const { Text } = Typography;
+
 const inputClass = "border-amber-400 h-8";
 const selectClass = "border-amber-400 h-8 w-full";
-
-// /* ================= PHONE VALIDATOR ================= */
 export const phoneValidator = (_, value) => {
-  if (!value) return Promise.resolve(); // allow empty if not required
-
+  if (!value) return Promise.resolve();
   const phone = value.toString().trim();
-
-  // E.164 format:
-  // optional +
-  // first digit 1–9
-  // total digits max 15
-  const phoneRegex = /^\+?[1-9]\d{1,14}$/;
-
-  if (!phoneRegex.test(phone)) {
-    return Promise.reject(new Error("Enter valid number "));
+  if (!/^\+?[1-9]\d{1,14}$/.test(phone)) {
+    return Promise.reject(new Error("Enter valid number"));
   }
-
   return Promise.resolve();
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Main VendorTab
+// ─────────────────────────────────────────────────────────────────────────────
 export default function VendorTab() {
   const [data, setData] = useState([]);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
+  const { isAdmin } = useAuth(); // only admin can set Active / Inactive
   const [selected, setSelected] = useState(null);
-
+  const [companyGroups, setCompanyGroups] = useState([]);
+  // location cascade
+  const [selCountryIso, setSelCountryIso] = useState("IN");
+  const [selStateName, setSelStateName] = useState(null);
+  const [selStateIso, setSelStateIso] = useState(null);
+  const [corpStateName, setCorpStateName] = useState(null);
+  const [corpStateIso, setCorpStateIso] = useState(null);
+  const [corpDistrict, setCorpDistrict] = useState(null);
   const [form] = Form.useForm();
+  const [selDistrict, setSelDistrict] = useState(null);
 
-  /* ================= FETCH ================= */
-  const fetchVendors = async () => {
+  const companyGroupOptions = companyGroups.map((item) => ({
+    label: item.name,
+    value: item.id,
+  }));
+  const getCompanyGroups = async () => {
     try {
-      const res = await getVendors();
-
-      const list = Array.isArray(res) ? res : res?.results || [];
-
-      setData(list);
+      const res = await getCompanyGroupDropdown();
+      setCompanyGroups(res);
+      console.log("Fetched company groups:", res);
     } catch {
-      message.error("Failed to fetch vendors");
+      message.error("Failed to fetch company groups");
     }
   };
 
   useEffect(() => {
-    fetchVendors();
+    getCompanyGroups();
   }, []);
+
+  // Auto-save handler
+
+  // Manual save handler
+
+  // Close modal from draft table
+
+  // ── helpers ──────────────────────────────────────────────────────────────
   const fileFromUrl = (url) => {
     if (!url) return [];
-
-    // if backend already returns full URL → use it
     const finalUrl = url.startsWith("http") ? url : `${API_BASE_URL}${url}`;
-
     return [
       {
         uid: finalUrl,
@@ -96,117 +131,248 @@ export default function VendorTab() {
     ];
   };
 
-  /* ================= MAP API → FORM ================= */
-  const mapDetailsToForm = (d) => ({
-    name: d.name || d.company_name,
-    shortName: d.short_name,
-    mobileNo1: d.mobile_no_1,
-    mobileNo2: d.mobile_no_2,
-    phoneNumber: d.phone_number,
-    whatsappNo: d.whatsapp_number,
-    email1: d.email_address || d.primary_email,
-    email2: d.secondary_email,
-    socialLink: d.social_link,
-    websiteUrl: d.company_website,
+  // ── location handlers ─────────────────────────────────────────────────────
+  const handleCountryChange = (isoCode, option) => {
+    setSelCountryIso(isoCode);
+    setSelStateName(null);
+    setSelStateIso(null);
+    form.setFieldsValue({
+      country: option.label,
+      state: undefined,
+      district: undefined,
+      city: undefined,
+    });
+  };
 
-    contactPerson:
-      d.contact_person_input?.name ||
-      d.contact_person_input?.contact_person_name ||
-      d.contact_person,
-    gender: d.contact_person_input?.gender || d.gender,
-    contactMobile:
-      d.contact_person_input?.contact_person_no ||
-      d.contact_person_input?.mobile_no ||
-      d.contact_person_no ||
-      d.mobile_no_1,
-    contactWhatsapp:
-      d.contact_person_input?.contact_person_whats_no ||
-      d.contact_person_input?.whatsapp_no ||
-      d.whatsapp_no ||
-      d.whatsapp_number,
-    contactEmail:
-      d.contact_person_input?.contact_person_email ||
-      d.contact_person_input?.email ||
-      d.email_address ||
-      d.primary_email,
-    aadharNo:
-      d.contact_person_input?.aadhaar_no ||
-      d.contact_person_input?.aadhar_no ||
-      d.contact_person_input?.aadharNo ||
-      d.contact_person_input?.adhara_no ||
-      d.aadhar_no ||
-      d.aadhaar_no ||
-      d.adhara_no,
+  const handleStateChange = (isoCode, option) => {
+    setSelStateName(option.label);
+    setSelStateIso(isoCode);
+    setSelDistrict(null);
+    form.setFieldsValue({
+      state: option.label,
+      district: undefined,
+      city: undefined,
+    });
+  };
 
-    tinNo: d.business_details?.tin_no,
-    tinDate: d.business_details?.tin_date
-      ? dayjs(d.business_details.tin_date)
-      : null,
-    panNo: d.business_details?.pan || d.business_details?.pan_no,
-    gstIn: d.business_details?.gstin || d.business_details?.gstin_no,
-    igstApplicable: d.business_details?.igst_applicable ? "Yes" : "No",
+  const handleDistrictChange = (value) => {
+    setSelDistrict(value);
+    form.setFieldsValue({ city: undefined });
+  };
 
-    address1: d.addresses?.[0]?.address_line1 || d.addresses?.address_line_1,
-    address2: d.addresses?.[0]?.address_line2 || d.addresses?.address_line_2,
-    state: d.addresses?.[0]?.state || d.addresses?.state,
-    district: d.addresses?.[0]?.district || d.addresses?.district,
-    city: d.addresses?.[0]?.city || d.addresses?.city,
-    location: d.addresses?.[0]?.location || d.addresses?.location,
-    pinCode: d.addresses?.[0]?.pin || d.addresses?.pin_code,
-    transactionType:
-      d.addresses?.[0]?.transaction_type || d.addresses?.transaction_type,
+  // ── fetch ─────────────────────────────────────────────────────────────────
+  const fetchVendors = async () => {
+    try {
+      const res = await getVendors();
+      setData(Array.isArray(res) ? res : res?.results || []);
+    } catch {
+      message.error("Failed to fetch vendors");
+    }
+  };
 
-    status: (
-      d.is_active !== undefined
-        ? d.is_active
-        : d.addresses?.[0]?.status === "Active" ||
-          d.addresses?.status === "Active"
-    )
-      ? "Active"
-      : "Inactive",
+  useEffect(() => {
+    fetchVendors();
+  }, []);
 
-    // ✅ FILE PREVIEW
-    panDoc: fileFromUrl(d.pan_document || d.business_details?.pan_document),
-    gstDoc: fileFromUrl(d.gstin_document || d.business_details?.gstin_document),
-    tinDoc: fileFromUrl(d.tin_document || d.business_details?.tin_document),
-    aadharDoc: fileFromUrl(
-      d.aadhaar_documents ||
-        d.aadhar_document ||
-        d.business_details?.aadhaar_documents,
-    ),
+  // ── delete ────────────────────────────────────────────────────────────────
+  const handleDelete = async (id) => {
+    try {
+      await deleteVendor(id);
+      message.success("Vendor deleted");
+      fetchVendors();
+    } catch {
+      message.error("Failed to delete vendor");
+      alert(`Vendor might be linked with other records`);
+    }
+  };
+  // ── DRAFT: continue (restore into form) ──────────────────────────────────
 
-    plants: (d.plants || []).map((p) => ({
-      plantName: p.name || p.plant_name,
-      address: p.address,
-      phoneNo: p.phone_number || p.phone_no,
-      email: p.email_address || p.email,
-      state: p.state,
-      district: p.district,
-      city: p.city,
-      pin: p.pin,
-      faxNo: p.fax_no,
-    })),
-  });
+  // ── DRAFT: discard on submit ──────────────────────────────────────────────
+
+  // ── close modal ───────────────────────────────────────────────────────────
+  const closeModal = () => {
+    setOpen(false);
+    form.resetFields();
+    setSelCountryIso("IN");
+    setSelStateName(null);
+    setSelStateIso(null);
+    setSelected(null);
+    // draft stays in localStorage until submitted
+  };
+
+  // ── MAP API → FORM ────────────────────────────────────────────────────────
+  const mapDetailsToForm = (d) => {
+    const contactDetails =
+      d.contact_person_details || d.contact_person_input || {};
+    const group = companyGroups.find(
+      (g) => g.name === d.company_group || g.name === d.company_group_name,
+    );
+    return {
+      name: d.name || d.company_name,
+      shortName: d.short_name,
+      lsSerial: d.ls_serial_number,
+      dueDaysLimit: d.due_days_limit ?? undefined,
+      legalName: d.legal_name,
+      companyType: d.company_type,
+      mobileNo1: d.mobile_no_1,
+      mobileNo2: d.mobile_no_2,
+      phoneNumber: d.phone_number || d.mobile_no_1,
+      whatsappNo: d.whatsapp_number,
+      email1: d.email_address || d.primary_email,
+      email2: d.secondary_email,
+      socialLink: d.social_link,
+      websiteUrl: d.company_website,
+      // companyGroupName: d.company_group_name || d.company_group,
+      companyGroupName: group?.id || null,
+      contactPerson:
+        contactDetails.name ||
+        contactDetails.contact_person_name ||
+        d.contact_person,
+      gender: contactDetails.gender || d.gender,
+      contactMobile:
+        contactDetails.contact_person_no ||
+        contactDetails.mobile_no ||
+        d.contact_person_no ||
+        d.mobile_no_1,
+      contactWhatsapp:
+        contactDetails.contact_person_whats_no ||
+        contactDetails.whatsapp_no ||
+        d.contact_person_details?.whatsapp_no ||
+        d.whatsapp_number,
+      contactEmail:
+        contactDetails.contact_person_email ||
+        contactDetails.contract_person_email ||
+        contactDetails.email ||
+        d.email_address ||
+        d.primary_email,
+      aadharNo:
+        contactDetails.aadhaar_no ||
+        contactDetails.aadhar_no ||
+        d.aadhar_no ||
+        d.aadhaar_no,
+
+      tinNo: d.business_details?.tin_no,
+      tinDate: d.business_details?.tin_date
+        ? dayjs(d.business_details.tin_date)
+        : null,
+      panNo: d.business_details?.pan || d.business_details?.pan_no,
+      fssaiNo: d.business_details?.fssai_no,
+      gstIn: d.business_details?.gstin || d.business_details?.gstin_no,
+      igstApplicable: d.business_details?.igst_applicable ? "Yes" : "No",
+
+      address1: d.addresses?.[0]?.address_line1 || d.addresses?.address_line_1,
+      address2: d.addresses?.[0]?.address_line2 || d.addresses?.address_line_2,
+      country: d.addresses?.[0]?.country || "India",
+      state: d.addresses?.[0]?.state || d.addresses?.state,
+      district: d.addresses?.[0]?.district || d.addresses?.district,
+      city: d.addresses?.[0]?.city || d.addresses?.city,
+      location: d.addresses?.[0]?.location || d.addresses?.location,
+      pinCode: d.addresses?.[0]?.pin || d.addresses?.pin_code,
+      transactionType:
+        d.addresses?.[0]?.transaction_type || d.addresses?.transaction_type,
+
+      status: (
+        d.is_active !== undefined
+          ? d.is_active
+          : d.addresses?.[0]?.status === "Active"
+      )
+        ? "Active"
+        : "Inactive",
+
+      panDoc: fileFromUrl(d.pan_document || d.business_details?.pan_document),
+      gstDoc: fileFromUrl(
+        d.gstin_document || d.business_details?.gstin_document,
+      ),
+      tinDoc: fileFromUrl(d.tin_document || d.business_details?.tin_document),
+      aadharDoc: fileFromUrl(
+        d.aadhaar_documents ||
+          d.aadhar_document ||
+          d.business_details?.aadhaar_documents,
+      ),
+      corporateAddress: d.corporate_addresses?.[0]
+        ? {
+            name: d.corporate_addresses[0].name,
+            address: d.corporate_addresses[0].address,
+            phoneNo: d.corporate_addresses[0].phone_number,
+            email: d.corporate_addresses[0].email_address,
+            country: d.corporate_addresses[0].country,
+            state: d.corporate_addresses[0].state,
+            district: d.corporate_addresses[0].district,
+            city: d.corporate_addresses[0].city,
+            pin: d.corporate_addresses[0].pin,
+          }
+        : {},
+      plants: (d.plants || []).map((p) => ({
+        plantName: p.name || p.plant_name,
+        address: p.address,
+        phoneNo: p.phone_number || p.phone_no,
+        email: p.email_address || p.email,
+        country: p.country || "India",
+        state: p.state,
+        district: p.district,
+        city: p.city,
+        pin: p.pin,
+        faxNo: p.fax_no,
+        // stateIso is needed for city dropdown — derive it when mapping
+        stateIso: p.state
+          ? getStateIsoByName(
+              getCountryIsoByName(p.country || "India") || "IN",
+              p.state,
+            )
+          : null,
+      })),
+    };
+  };
 
   const openVendor = async (record, view = false) => {
     try {
       const details = await getVendorDetailsByid(record.id);
 
-      form.setFieldsValue(mapDetailsToForm(details));
+      if (!companyGroups.length) {
+        await getCompanyGroups();
+      }
+      const mapped = mapDetailsToForm(details);
+      form.setFieldsValue(mapped);
+      // restore top-level location cascade for edit/view
+      if (mapped.country) {
+        const iso = getCountryIsoByName(mapped.country) || "IN";
+        setSelCountryIso(iso);
+      }
+      if (mapped.state) {
+        const countryIso = getCountryIsoByName(mapped.country) || "IN";
+        const stateIso = getStateIsoByName(countryIso, mapped.state);
+        setSelStateName(mapped.state);
+        setSelStateIso(stateIso);
+      }
+      if (mapped.district) {
+        setSelDistrict(mapped.district);
+      }
       setSelected(details);
       setViewMode(view);
+
       setOpen(true);
     } catch {
       message.error("Failed to load vendor");
     }
   };
-  // payload for create and update the vendor
+
+  // ── build FormData payload ────────────────────────────────────────────────
   const buildFormData = (values) => {
     const fd = new FormData();
-
     const payload = {
       name: values.name,
       short_name: values.shortName,
+      // LR serial used for this supplier's LR numbers in Purchase Invoice (blank = default SR/HLD series)
+      ls_serial_number: values.lsSerial?.toString().trim() || null,
+      // Purchase Invoice payment due date = invoice date + these days (blank = the invoice form's default of 10 days)
+      due_days_limit:
+        values.dueDaysLimit === undefined ||
+        values.dueDaysLimit === null ||
+        values.dueDaysLimit === ""
+          ? null
+          : Number(values.dueDaysLimit),
+      legal_name: values.legalName,
+      company_type: values.companyType,
       mobile_no_1: values.mobileNo1?.toString(),
       mobile_no_2: values.mobileNo2?.toString(),
       phone_number:
@@ -217,7 +383,7 @@ export default function VendorTab() {
       social_link: values.socialLink,
       company_website: values.websiteUrl,
       is_active: values.status === "Active",
-
+      company_group: values.companyGroupName,
       contact_person_input: {
         name: values.contactPerson || "",
         gender: values.gender,
@@ -226,11 +392,11 @@ export default function VendorTab() {
         contact_person_email: values.contactEmail,
         aadhaar_no: values.aadharNo,
       },
-
       addresses: [
         {
           address_line1: values.address1,
           address_line2: values.address2,
+          country: values.country,
           state: values.state,
           district: values.district,
           city: values.city,
@@ -239,11 +405,26 @@ export default function VendorTab() {
           transaction_type: values.transactionType,
         },
       ],
-
+      corporate_addresses: values.corporateAddress
+        ? [
+            {
+              name: values.corporateAddress.name,
+              address: values.corporateAddress.address,
+              phone_number: values.corporateAddress.phoneNo?.toString(),
+              email_address: values.corporateAddress.email,
+              country: values.corporateAddress.country,
+              state: values.corporateAddress.state,
+              district: values.corporateAddress.district,
+              city: values.corporateAddress.city,
+              pin: values.corporateAddress.pin?.toString(),
+            },
+          ]
+        : [],
       plants: (values.plants || []).map((p) => ({
         name: p.plantName,
         address: p.address,
         fax_no: p.faxNo,
+        country: p.country,
         state: p.state,
         city: p.city,
         district: p.district,
@@ -251,7 +432,6 @@ export default function VendorTab() {
         phone_number: p.phoneNo?.toString(),
         email_address: p.email,
       })),
-
       business_details: {
         pan: values.panNo,
         gstin: values.gstIn,
@@ -260,18 +440,16 @@ export default function VendorTab() {
           ? dayjs(values.tinDate).format("YYYY-MM-DD")
           : null,
         igst_applicable: values.igstApplicable === "Yes",
+        fssai_no: values.fssaiNo,
       },
     };
 
-    // ✅ JSON inside form-data
     fd.append("data", JSON.stringify(payload));
 
     const appendFile = (key, fileList) => {
-      if (fileList?.[0]?.originFileObj) {
+      if (fileList?.[0]?.originFileObj)
         fd.append(key, fileList[0].originFileObj);
-      }
     };
-
     appendFile("pan_document", values.panDoc);
     appendFile("gstin_document", values.gstDoc);
     appendFile("tin_document", values.tinDoc);
@@ -280,11 +458,10 @@ export default function VendorTab() {
     return fd;
   };
 
-  /* ================= SAVE ================= */
+  // ── submit ────────────────────────────────────────────────────────────────
   const handleSubmit = async (values) => {
     try {
       const formData = buildFormData(values);
-
       if (selected) {
         await updateVendor(selected.id, formData);
         message.success("Vendor Updated");
@@ -292,7 +469,6 @@ export default function VendorTab() {
         await createVendor(formData);
         message.success("Vendor Created");
       }
-
       setOpen(false);
       form.resetFields();
       fetchVendors();
@@ -302,45 +478,123 @@ export default function VendorTab() {
     }
   };
 
-  /* ================= TABLE ================= */
+  // ── filter / search ───────────────────────────────────────────────────────
+  const filteredData = (() => {
+    if (!search) return data;
+    const value = search.toLowerCase();
+    return data.filter((item) =>
+      Object.values(item).some(
+        (val) => val && JSON.stringify(val).toLowerCase().includes(value),
+      ),
+    );
+  })();
+
+  // error box scroll
+  const FIELD_LABELS = {
+    // Supplier Details
+    name: "Supplier Name",
+    shortName: "Short Name",
+    mobileNo1: "Mobile No",
+    email1: "Primary Email",
+    companyType: "Supplier Type",
+    // Contact Person
+    contactPerson: "Contact Person Name",
+    contactMobile: "Contact Mobile No",
+    contactEmail: "Contact Email",
+    // Address
+    address1: "Address Line 1",
+    country: "Country",
+    state: "State",
+    district: "District",
+    city: "City",
+    // Corporate Address
+    "corporateAddress,name": "Corporate Name",
+    "corporateAddress,address": "Corporate Address",
+    "corporateAddress,phoneNo": "Corporate Phone No",
+    "corporateAddress,email": "Corporate Email",
+    // Company Group
+    companyGroupName: "Company Group Name",
+  };
+
+  const getFailedFields = (errorFields) =>
+    errorFields.map(({ name }) => {
+      const key = Array.isArray(name) ? name.join(",") : name;
+
+      // Handle plant fields: ["plants", 0, "plantName"] → "Plant 1 - Plant Name"
+      if (Array.isArray(name) && name[0] === "plants") {
+        const index = name[1];
+        const field = name[2];
+        const plantFieldLabels = {
+          plantName: "Plant Name",
+          phoneNo: "Phone No",
+          email: "Email",
+          country: "Country",
+          state: "State",
+          district: "District",
+          city: "City",
+          pin: "Pin Code",
+        };
+        return `Plant ${index + 1} → ${plantFieldLabels[field] || field}`;
+      }
+
+      return FIELD_LABELS[key] || key;
+    });
+  const handleFinishFailed = ({ errorFields }) => {
+    if (errorFields.length > 0) {
+      form.scrollToField(errorFields[0].name, {
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+
+    const labels = getFailedFields(errorFields);
+    if (!labels.length) return;
+
+    Modal.error({
+      title: "Please fill in the required fields",
+      content: (
+        <ul style={{ margin: "8px 0 0", paddingLeft: 20 }}>
+          {labels.map((label) => (
+            <li key={label} style={{ marginBottom: 4 }}>
+              {label}
+            </li>
+          ))}
+        </ul>
+      ),
+      okText: "Got it",
+      okButtonProps: { className: "bg-amber-500! border-none!" },
+    });
+  };
+
+  // ── TABLE COLUMNS ─────────────────────────────────────────────────────────
   const columns = [
     {
       title: <span className="text-amber-700 font-semibold">Company Name</span>,
-      render: (_, record) => (
-        <span className="text-amber-800">
-          {record.name || record.company_name}
-        </span>
+      render: (_, r) => (
+        <span className="text-amber-800">{r.name || r.company_name}</span>
       ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Short Name</span>,
       dataIndex: "short_name",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (t) => <span className="text-amber-800">{t}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Mobile</span>,
       dataIndex: "mobile_no_1",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (t) => <span className="text-amber-800">{t}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Email</span>,
-      render: (_, record) => (
+      render: (_, r) => (
         <span className="text-amber-800">
-          {record.email_address || record.primary_email}
+          {r.email_address || r.primary_email}
         </span>
       ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
-      render: (_, record) => (
-        <span className="text-amber-800">
-          {record.is_active ||
-          record.addresses?.[0]?.status === "Active" ||
-          record.addresses?.status === "Active"
-            ? "Active"
-            : "Inactive"}
-        </span>
-      ),
+      render: (_, r) => <ApprovalStatusTag record={r} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
@@ -354,21 +608,25 @@ export default function VendorTab() {
             className="text-blue-500! cursor-pointer! text-base! hover:text-blue-600!"
             onClick={() => openVendor(record, false)}
           />
+          <Popconfirm
+            title="Are you sure to delete this vendor?"
+            onConfirm={() => handleDelete(record.id)}
+            okText="Yes"
+            cancelText="No"
+            okButtonProps={{ danger: true }}
+          >
+            <DeleteOutlined className="text-gray-500! cursor-pointer! text-base! hover:text-gray-700!" />
+          </Popconfirm>
         </div>
       ),
     },
   ];
 
-  const filteredData = data.filter((v) =>
-    (v.name || v.company_name)?.toLowerCase().includes(search.toLowerCase()),
-  );
-
-  /* ================= UI ================= */
+  // ── RENDER ────────────────────────────────────────────────────────────────
   return (
     <>
       {/* ===== TOP BAR ===== */}
       <div className="flex justify-between items-center mb-3">
-        {/* Left: Search + Reset */}
         <div className="flex gap-2 items-center">
           <Input
             prefix={<SearchOutlined className="text-amber-500" />}
@@ -380,17 +638,12 @@ export default function VendorTab() {
           />
           <Button
             icon={<ReloadOutlined />}
-            onClick={() => {
-              setSearch("");
-              fetchVendors();
-            }}
+            onClick={() => setSearch("")}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
             Reset
           </Button>
         </div>
-
-        {/* Right: Add Vendor */}
         <Button
           type="primary"
           icon={<PlusOutlined />}
@@ -398,20 +651,23 @@ export default function VendorTab() {
           onClick={() => {
             setSelected(null);
             setViewMode(false);
+
             form.resetFields();
+            // non-admin records start Inactive until an admin approves them
+            form.setFieldsValue({ status: isAdmin ? "Active" : "Inactive" });
             setOpen(true);
           }}
         >
-          Add Vendor
+          Add Supplier
         </Button>
       </div>
 
-      {/* ===== TABLE CONTAINER ===== */}
+      {/* ===== SUPPLIER TABLE ===== */}
       <div className="border border-amber-300 rounded-lg p-4 shadow-md bg-white">
         <h2 className="text-lg font-semibold text-amber-700 mb-0">
-          Vendor Records
+          Supplier Records
         </h2>
-        <p className="text-amber-600 mb-3">Manage your vendor data</p>
+        <p className="text-amber-600 mb-3">Manage your supplier data</p>
         <Table
           columns={columns}
           dataSource={filteredData}
@@ -428,14 +684,19 @@ export default function VendorTab() {
         open={open}
         footer={null}
         width={1200}
-        onCancel={() => {
-          setOpen(false);
-          form.resetFields();
-        }}
+        onCancel={closeModal}
         title={
-          <span className="text-amber-700 font-semibold text-lg">
-            {viewMode ? "View Vendor" : selected ? "Edit Vendor" : "Add Vendor"}
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-amber-700 font-semibold text-lg">
+              {viewMode
+                ? "View Supplier"
+                : selected
+                  ? "Edit Supplier"
+                  : "Add Supplier"}
+            </span>
+
+            {/* Draft indicator — only for new-supplier forms */}
+          </div>
         }
         styles={{
           body: { maxHeight: "75vh", overflowY: "auto", paddingRight: 8 },
@@ -445,20 +706,25 @@ export default function VendorTab() {
           form={form}
           layout="vertical"
           onFinish={handleSubmit}
-          initialValues={{ status: "Active", igstApplicable: "No" }}
+          initialValues={{
+            status: "Active",
+            igstApplicable: "No",
+            companyType: "Supplier",
+          }}
+          onFinishFailed={handleFinishFailed}
         >
-          {/* ================= Vendor / Company Details ================= */}
+          {/* ================= Supplier Details ================= */}
           <Card className="mb-4 border border-amber-200 rounded-lg">
             <h3 className="text-lg font-semibold text-amber-700 mb-3">
-              Vendor / Company Details
+              Supplier Details
             </h3>
             <Row gutter={24}>
               <Col span={6}>
                 <Form.Item
-                  label="Company Name"
+                  label="Supplier Name"
                   name="name"
                   rules={[
-                    { required: true, message: "Company name is required" },
+                    { required: true, message: "Supplier name is required" },
                   ]}
                 >
                   <Input
@@ -468,7 +734,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="Short Name"
@@ -482,10 +747,50 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
-                  label="Mobile No 1"
+                  label="LS Serial"
+                  name="lsSerial"
+                  tooltip="Used for this supplier's LR numbers in Purchase Invoice, e.g. BHD gives LR/BHD/001. Leave blank for the default SR/HLD series."
+                  rules={[{ max: 50, message: "Max 50 characters" }]}
+                >
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="e.g. BHD or LR/BHD/"
+                    maxLength={50}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="Due Days Limit"
+                  name="dueDaysLimit"
+                  tooltip="Purchase Invoice payment due date = invoice date + these days."
+                >
+                  <InputNumber
+                    className={inputClass}
+                    style={{ width: "100%" }}
+                    disabled={viewMode}
+                    min={0}
+                    max={3650}
+                    precision={0}
+                    placeholder="e.g. 30"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item label="Legal Name" name="legalName">
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="Enter Legal Name"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="Mobile No"
                   name="mobileNo1"
                   rules={[
                     { required: true, message: "Mobile number is required" },
@@ -496,32 +801,25 @@ export default function VendorTab() {
                     className={inputClass}
                     disabled={viewMode}
                     placeholder="+917833242424"
-                    maxLength={16} // + + 15 digits
+                    maxLength={16}
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
-                  label="Mobile No 2"
+                  label="Phone No"
                   name="mobileNo2"
-                  rules={[
-                    {
-                      message: "Enter a valid 10-digit mobile number",
-                    },
-                    { validator: phoneValidator },
-                  ]}
+                  rules={[{ validator: phoneValidator }]}
                 >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
                     placeholder="7984568331"
-                    style={{ width: "100%" }}
                     maxLength={16}
+                    style={{ width: "100%" }}
                   />
                 </Form.Item>
               </Col>
-
               <Col span={6}>
                 <Form.Item
                   label="Primary Email"
@@ -541,7 +839,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={6}>
                 <Form.Item
                   label="Secondary Email"
@@ -560,7 +857,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="WhatsApp No"
@@ -576,7 +872,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="Social Link"
@@ -590,7 +885,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={6}>
                 <Form.Item
                   label="Company Website"
@@ -602,6 +896,24 @@ export default function VendorTab() {
                     disabled={viewMode}
                     placeholder="https://www.example.com"
                   />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="Supplier Type"
+                  name="companyType"
+                  rules={[
+                    { required: true, message: "Please select supplier type" },
+                  ]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode}
+                    placeholder="Select Type"
+                  >
+                    <Option value="Supplier">Supplier</Option>
+                    <Option value="Both">Both</Option>
+                  </Select>
                 </Form.Item>
               </Col>
             </Row>
@@ -626,7 +938,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="Mobile No"
@@ -642,7 +953,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="WhatsApp No"
@@ -658,7 +968,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item label="Gender" name="gender">
                   <Select
@@ -672,7 +981,6 @@ export default function VendorTab() {
                   </Select>
                 </Form.Item>
               </Col>
-
               <Col span={6}>
                 <Form.Item
                   label="Email"
@@ -692,40 +1000,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
-              <Col span={6}>
-                <Form.Item label="Aadhar No" name="aadharNo">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="123456789012"
-                    maxLength={14}
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={6}>
-                {/* <Form.Item label="Aadhar Document" name="aadharDoc"> */}
-                <Form.Item
-                  name="aadharDoc"
-                  label="Aadhar Document"
-                  valuePropName="fileList"
-                  getValueFromEvent={(e) => e?.fileList}
-                >
-                  <Upload
-                    beforeUpload={() => false}
-                    maxCount={1}
-                    listType="picture"
-                    onPreview={(file) => {
-                      window.open(
-                        file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
-                  >
-                    <Button disabled={viewMode}>Select File</Button>
-                  </Upload>
-                </Form.Item>
-              </Col>
             </Row>
           </Card>
 
@@ -735,6 +1009,80 @@ export default function VendorTab() {
               Tax & Registration
             </h3>
             <Row gutter={24}>
+              <Col span={4}>
+                <Form.Item label="GSTIN No" name="gstIn">
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="GSTIN1234567890"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  name="gstDoc"
+                  label="GSTIN Document"
+                  valuePropName="fileList"
+                  getValueFromEvent={(e) => e?.fileList}
+                >
+                  <Upload
+                    beforeUpload={() => false}
+                    maxCount={1}
+                    style={{ width: "100%" }}
+                    listType="picture"
+                    onPreview={(file) =>
+                      window.open(
+                        file.url || URL.createObjectURL(file.originFileObj),
+                      )
+                    }
+                  >
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
+                  </Upload>
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item label="PAN No" name="panNo">
+                  <Input
+                    className={inputClass}
+                    disabled={viewMode}
+                    placeholder="PAN1234567890"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  name="panDoc"
+                  label="PAN Document"
+                  valuePropName="fileList"
+                  getValueFromEvent={(e) => e?.fileList}
+                >
+                  <Upload
+                    beforeUpload={() => false}
+                    maxCount={1}
+                    style={{ width: "100%" }}
+                    listType="picture"
+                    onPreview={(file) =>
+                      window.open(
+                        file.url || URL.createObjectURL(file.originFileObj),
+                      )
+                    }
+                  >
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
+                  </Upload>
+                </Form.Item>
+              </Col>
               <Col span={4}>
                 <Form.Item
                   label="TIN No"
@@ -753,15 +1101,7 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
-                <Form.Item label="TIN Date" name="tinDate">
-                  <DatePicker className="w-full h-10" disabled={viewMode} />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                {/* <Form.Item label="TIN Document" name="tinDoc"> */}
                 <Form.Item
                   name="tinDoc"
                   label="TIN Document"
@@ -771,93 +1111,31 @@ export default function VendorTab() {
                   <Upload
                     beforeUpload={() => false}
                     maxCount={1}
+                    style={{ width: "100%" }}
                     listType="picture"
-                    onPreview={(file) => {
+                    onPreview={(file) =>
                       window.open(
                         file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
+                      )
+                    }
                   >
-                    <Button disabled={viewMode}>Select File</Button>
+                    <Button
+                      disabled={viewMode}
+                      icon={<UploadOutlined />}
+                      style={{ width: "100%" }}
+                    >
+                      Upload
+                    </Button>
                   </Upload>
                 </Form.Item>
               </Col>
-
               <Col span={4}>
-                <Form.Item label="PAN No" name="panNo">
+                <Form.Item label="FSSAI No" name="fssaiNo">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
-                    placeholder="PAN1234567890"
+                    placeholder="Enter FSSAI Number"
                   />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item
-                  name="panDoc"
-                  label="PAN Document"
-                  valuePropName="fileList"
-                  getValueFromEvent={(e) => e?.fileList}
-                >
-                  <Upload
-                    beforeUpload={() => false}
-                    maxCount={1}
-                    listType="picture"
-                    onPreview={(file) => {
-                      window.open(
-                        file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
-                  >
-                    <Button disabled={viewMode}>Select File</Button>
-                  </Upload>
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="GSTIN No" name="gstIn">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="GSTIN1234567890"
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                {/* <Form.Item label="GSTIN Document" name="gstDoc"> */}
-                <Form.Item
-                  name="gstDoc"
-                  label="GSTIN Document"
-                  valuePropName="fileList"
-                  getValueFromEvent={(e) => e?.fileList}
-                >
-                  <Upload
-                    beforeUpload={() => false}
-                    maxCount={1}
-                    listType="picture"
-                    onPreview={(file) => {
-                      window.open(
-                        file.url || URL.createObjectURL(file.originFileObj),
-                      );
-                    }}
-                  >
-                    <Button disabled={viewMode}>Select File</Button>
-                  </Upload>
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="IGST Applicable" name="igstApplicable">
-                  <Select
-                    className={selectClass}
-                    disabled={viewMode}
-                    placeholder="Select"
-                  >
-                    <Option value="Yes">Yes</Option>
-                    <Option value="No">No</Option>
-                  </Select>
                 </Form.Item>
               </Col>
             </Row>
@@ -884,7 +1162,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={6}>
                 <Form.Item label="Address Line 2" name="address2">
                   <Input
@@ -894,13 +1171,78 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
                 <Form.Item
-                  label="Location"
-                  name="location"
+                  label="Country"
+                  name="country"
+                  rules={[{ required: true, message: "Please select country" }]}
+                  initialValue="India"
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode}
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCountryOptions()}
+                    onChange={handleCountryChange}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="State"
+                  name="state"
                   rules={[{ required: true }]}
                 >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode}
+                    placeholder="Select state"
+                    showSearch
+                    optionFilterProp="label"
+                    value={selStateIso}
+                    options={getStateOptions(selCountryIso || "IN")}
+                    onChange={handleStateChange}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="District"
+                  name="district"
+                  rules={[{ required: true }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selStateName}
+                    placeholder="Select district"
+                    showSearch
+                    optionFilterProp="label"
+                    options={getDistrictOptions(selStateName)}
+                    onChange={handleDistrictChange}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="City"
+                  name="city"
+                  rules={[{ required: true }]}
+                >
+                  <Select
+                    className={selectClass}
+                    disabled={viewMode || !selDistrict}
+                    placeholder={
+                      selDistrict ? "Select city" : "Select district first"
+                    }
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCityOptions(selStateName, selDistrict)}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item label="Google Location" name="location">
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -908,37 +1250,6 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
-              <Col span={4}>
-                <Form.Item label="State" name="state">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter State"
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="District" name="district">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter District"
-                  />
-                </Form.Item>
-              </Col>
-
-              <Col span={4}>
-                <Form.Item label="City" name="city">
-                  <Input
-                    className={inputClass}
-                    disabled={viewMode}
-                    placeholder="Enter City"
-                  />
-                </Form.Item>
-              </Col>
-
               <Col span={4}>
                 <Form.Item
                   label="Pin Code"
@@ -958,12 +1269,15 @@ export default function VendorTab() {
                   />
                 </Form.Item>
               </Col>
-
               <Col span={4}>
-                <Form.Item label="Status" name="status">
+                <Form.Item
+                  label="Status"
+                  name="status"
+                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
+                >
                   <Select
                     className={selectClass}
-                    disabled={viewMode}
+                    disabled={viewMode || !isAdmin}
                     placeholder="Select Status"
                   >
                     <Option value="Active">Active</Option>
@@ -971,30 +1285,200 @@ export default function VendorTab() {
                   </Select>
                 </Form.Item>
               </Col>
-
               <Col span={6}>
-                <Form.Item label="Transaction Type" name="transactionType">
+                <Form.Item label="Type of Transaction" name="transactionType">
                   <Select
                     className={selectClass}
                     disabled={viewMode}
                     placeholder="Select Transaction Type"
                   >
-                    <Option value="Own">Own</Option>
-                    <Option value="Rent">Rent</Option>
                     <Option value="Super Stockist">Super Stockist</Option>
                     <Option value="Distributer">Distributer</Option>
-                    <Option value="Retailer">Retailer</Option>
                   </Select>
+                </Form.Item>
+              </Col>
+            </Row>
+          </Card>
+          {/* ================= Corporate Address (Single) ================= */}
+          <Card className="mb-4 border border-amber-200 rounded-lg">
+            <h3 className="text-lg font-semibold text-amber-700 mb-3">
+              Corporate Address
+            </h3>
+
+            <Row gutter={24}>
+              <Col span={6}>
+                <Form.Item
+                  name={["corporateAddress", "name"]}
+                  label="Corporate Name"
+                  rules={[
+                    { required: true, message: "Corporate name is required" },
+                  ]}
+                >
+                  <Input placeholder="Enter Name" />
+                </Form.Item>
+              </Col>
+
+              <Col span={6}>
+                <Form.Item
+                  name={["corporateAddress", "address"]}
+                  label="Address"
+                  rules={[{ required: true, message: "Address is required" }]}
+                >
+                  <Input placeholder="Enter Address" />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  name={["corporateAddress", "phoneNo"]}
+                  label="Phone No"
+                  rules={[
+                    { required: true, message: "Phone number is required" },
+                  ]}
+                >
+                  <InputNumber style={{ width: "100%" }} />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  name={["corporateAddress", "email"]}
+                  label="Email"
+                  rules={[
+                    { required: true, message: "Email is required" },
+                    {
+                      type: "email",
+                      message: "Please enter a valid email address",
+                    },
+                  ]}
+                >
+                  <Input />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  name={["corporateAddress", "country"]}
+                  label="Country"
+                  initialValue="India"
+                >
+                  <Select
+                    showSearch
+                    optionFilterProp="label"
+                    options={getCountryOptions()}
+                    onChange={(iso, option) => {
+                      form.setFieldsValue({
+                        corporateAddress: {
+                          country: option.label,
+                          state: undefined,
+                          district: undefined,
+                          city: undefined,
+                        },
+                      });
+
+                      setCorpStateName(null);
+                      setCorpStateIso(null);
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item name={["corporateAddress", "state"]} label="State">
+                  <Select
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select State"
+                    options={getStateOptions("IN")}
+                    onChange={(iso, option) => {
+                      setCorpStateName(option.label);
+                      setCorpStateIso(iso);
+
+                      form.setFieldsValue({
+                        corporateAddress: {
+                          ...form.getFieldValue("corporateAddress"),
+                          state: option.label,
+                          district: undefined,
+                          city: undefined,
+                        },
+                      });
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item
+                  name={["corporateAddress", "district"]}
+                  label="District"
+                >
+                  <Select
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select District"
+                    options={getDistrictOptions(corpStateName)}
+                    disabled={!corpStateName}
+                    onChange={(value) => {
+                      setCorpDistrict(value); // ✅ IMPORTANT
+
+                      form.setFieldsValue({
+                        corporateAddress: {
+                          ...form.getFieldValue("corporateAddress"),
+                          district: value,
+                          city: undefined,
+                        },
+                      });
+                    }}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item name={["corporateAddress", "city"]} label="City">
+                  <Select
+                    options={getCityOptions(corpStateName, corpDistrict)}
+                    disabled={!corpStateIso}
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder="Select City"
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={4}>
+                <Form.Item name={["corporateAddress", "pin"]} label="Pin">
+                  <InputNumber style={{ width: "100%" }} />
+                </Form.Item>
+              </Col>
+            </Row>
+          </Card>
+          {/* ================= Company Group ================= */}
+          <h3 className="text-lg font-semibold text-amber-700 mt-4 mb-2">
+            Company Group name
+          </h3>
+          <Card className="mb-4 border border-amber-200 rounded-lg">
+            <Row gutter={24}>
+              <Col span={6}>
+                <Form.Item
+                  label="Company Group Name"
+                  name="companyGroupName"
+                  rules={[
+                    { required: true, message: "Please select company group" },
+                  ]}
+                >
+                  <Select
+                    placeholder="Select Company Group"
+                    options={companyGroupOptions}
+                    showSearch
+                    optionFilterProp="label"
+                    disabled={viewMode}
+                  />
                 </Form.Item>
               </Col>
             </Row>
           </Card>
 
           {/* ================= Plant Details (Dynamic) ================= */}
-          <h3 className="text-lg font-semibold text-amber-700 mt-4 mb-2">
-            Plant Details
-          </h3>
-
           <div className="max-h-60 overflow-y-auto pr-2 mb-4">
             <Form.List name="plants">
               {(fields, { add, remove }) => (
@@ -1033,7 +1517,6 @@ export default function VendorTab() {
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={6}>
                           <Form.Item
                             {...restField}
@@ -1046,7 +1529,6 @@ export default function VendorTab() {
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={4}>
                           <Form.Item
                             {...restField}
@@ -1057,7 +1539,6 @@ export default function VendorTab() {
                                 required: true,
                                 message: "Mobile number is required",
                               },
-
                               { validator: phoneValidator },
                             ]}
                           >
@@ -1068,7 +1549,6 @@ export default function VendorTab() {
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={4}>
                           <Form.Item
                             {...restField}
@@ -1088,49 +1568,130 @@ export default function VendorTab() {
                             />
                           </Form.Item>
                         </Col>
-
+                        <Col span={4}>
+                          <Form.Item
+                            {...restField}
+                            name={[name, "country"]}
+                            label="Country"
+                            initialValue="India"
+                            rules={[
+                              { required: true, message: "Select Country" },
+                            ]}
+                          >
+                            <Select
+                              showSearch
+                              optionFilterProp="label"
+                              options={getCountryOptions()}
+                              disabled={viewMode}
+                              onChange={(isoCode, option) => {
+                                const plants =
+                                  form.getFieldValue("plants") || [];
+                                plants[name] = {
+                                  ...plants[name],
+                                  country: option.label,
+                                  state: undefined,
+                                  district: undefined,
+                                  city: undefined,
+                                  stateIso: null,
+                                };
+                                form.setFieldsValue({ plants });
+                              }}
+                            />
+                          </Form.Item>
+                        </Col>
                         <Col span={4}>
                           <Form.Item
                             {...restField}
                             name={[name, "state"]}
                             label="State"
+                            rules={[
+                              { required: true, message: "Select State" },
+                            ]}
                           >
-                            <Input
+                            <Select
+                              showSearch
+                              placeholder="Select State"
+                              optionFilterProp="label"
+                              options={getStateOptions("IN")}
                               disabled={viewMode}
-                              placeholder="Enter State"
+                              onChange={(isoCode, option) => {
+                                const plants =
+                                  form.getFieldValue("plants") || [];
+                                plants[name] = {
+                                  ...plants[name],
+                                  state: option.label,
+                                  district: undefined,
+                                  city: undefined,
+                                  stateIso: isoCode,
+                                };
+                                form.setFieldsValue({ plants });
+                              }}
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={4}>
                           <Form.Item
                             {...restField}
                             name={[name, "district"]}
                             label="District"
                             rules={[
-                              { required: true, message: "Missing district" },
+                              { required: true, message: "Select District" },
                             ]}
                           >
-                            <Input
-                              disabled={viewMode}
-                              placeholder="Enter District"
+                            <Select
+                              showSearch
+                              placeholder="Select District"
+                              optionFilterProp="label"
+                              disabled={
+                                viewMode ||
+                                !form.getFieldValue(["plants", name, "state"])
+                              }
+                              options={getDistrictOptions(
+                                form.getFieldValue(["plants", name, "state"]),
+                              )}
+                              onChange={(value) => {
+                                const plants =
+                                  form.getFieldValue("plants") || [];
+                                plants[name] = {
+                                  ...plants[name],
+                                  district: value, // ✅ store district
+                                  city: undefined,
+                                };
+                                form.setFieldsValue({ plants });
+                              }}
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={4}>
                           <Form.Item
                             {...restField}
                             name={[name, "city"]}
                             label="City"
+                            rules={[{ required: true, message: "Select City" }]}
                           >
-                            <Input
-                              disabled={viewMode}
-                              placeholder="Enter City"
+                            <Select
+                              showSearch
+                              placeholder="Select City"
+                              optionFilterProp="label"
+                              disabled={
+                                viewMode ||
+                                !form.getFieldValue([
+                                  "plants",
+                                  name,
+                                  "district",
+                                ])
+                              }
+                              options={getCityOptions(
+                                form.getFieldValue(["plants", name, "state"]),
+                                form.getFieldValue([
+                                  "plants",
+                                  name,
+                                  "district",
+                                ]),
+                              )}
                             />
                           </Form.Item>
                         </Col>
-
                         <Col span={4}>
                           <Form.Item
                             {...restField}
@@ -1138,9 +1699,9 @@ export default function VendorTab() {
                             label="Pin"
                             rules={[
                               {
+                                required: true,
                                 pattern: /^[0-9]{6}$/,
                                 message: "Please enter a valid Pin Code",
-                                required: true,
                               },
                             ]}
                           >
@@ -1151,23 +1712,9 @@ export default function VendorTab() {
                             />
                           </Form.Item>
                         </Col>
-
-                        <Col span={4}>
-                          <Form.Item
-                            {...restField}
-                            name={[name, "faxNo"]}
-                            label="Fax No"
-                          >
-                            <Input
-                              disabled={viewMode}
-                              placeholder="Enter Fax No"
-                            />
-                          </Form.Item>
-                        </Col>
                       </Row>
                     </Card>
                   ))}
-
                   {!viewMode && (
                     <Form.Item>
                       <Button
@@ -1189,18 +1736,11 @@ export default function VendorTab() {
           {/* ===== FOOTER ACTIONS ===== */}
           {!viewMode && (
             <div className="flex justify-end gap-2 pt-2">
-              <Button
-                onClick={() => {
-                  setOpen(false);
-                  form.resetFields();
-                }}
-              >
-                Cancel
-              </Button>
+              <Button onClick={closeModal}>Cancel</Button>
               <Button
                 htmlType="submit"
                 type="primary"
-                className="bg-amber-500 border-none"
+                className="bg-amber-500! border-none!"
               >
                 {selected ? "Update" : "Save"}
               </Button>
