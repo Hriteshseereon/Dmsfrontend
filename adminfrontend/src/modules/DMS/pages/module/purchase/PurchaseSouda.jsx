@@ -41,6 +41,7 @@ import {
   Card,
   Divider,
   Popconfirm,
+  Alert,
   message,
 } from "antd";
 import {
@@ -736,13 +737,12 @@ export default function PurchaseSouda() {
             className="cursor-pointer! text-blue-500!"
             onClick={() => handleViewClick(record)}
           />
+          <EditOutlined
+            className="cursor-pointer!  text-red-500!"
+            onClick={() => handleEditClick(record)}
+          />
           {record.status !== "Approved" && (
             <>
-              <EditOutlined
-                className="cursor-pointer!  text-red-500!"
-                onClick={() => handleEditClick(record)}
-              />
-
               <Popconfirm
                 title="Are you sure to delete this broker?"
                 onConfirm={() => handleDelete(record)}
@@ -1559,7 +1559,11 @@ export default function PurchaseSouda() {
             >
               <Select
                 placeholder="Select Status"
-                disabled={disabled || isAddModalOpen}
+                disabled={
+                  disabled ||
+                  isAddModalOpen ||
+                  (isEditModalOpen && selectedRecord?.status === "Approved")
+                }
               >
                 {statusOptions.map((opt) => (
                   <Option key={opt} value={opt}>
@@ -1812,6 +1816,14 @@ export default function PurchaseSouda() {
           layout="vertical"
           onFinish={handleEditSubmit} // ✅ THIS IS WHERE YOU ADD
         >
+          {selectedRecord?.status === "Approved" && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="This contract is approved. You can correct the dates, qty and rate. Qty cannot go below what purchase invoices have already used, and an item that an invoice used cannot be removed."
+            />
+          )}
           <RenderFormBody form={editForm} disabled={false} />
 
           <div className="flex justify-end gap-2 mt-4">
