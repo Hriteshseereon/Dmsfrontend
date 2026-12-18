@@ -497,7 +497,7 @@ export const getVendorById = async (vendorId) => {
 // Suppliers without a serial get the default "SR/HLD/0001" series.
 export const getNextPurchaseLrNo = async (vendorId) => {
   const { currentOrgId } = useSessionStore.getState();
-  const res = await api.get("/purchase/purchase-invoices/generate-lr-number/", {
+  const res = await api.get("/purchase/invoices/generate-lr-number/", {
     params: { organisation: currentOrgId, vendor: vendorId },
   });
   return res.data?.next_lr_no || res.data?.lr_no || "";

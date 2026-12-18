@@ -1632,6 +1632,25 @@ export default function SalesSouda() {
                           {item.product_name}
                         </Select.Option>
                       ))}
+                      {/* A saved contract item that is not in the current plant / company list (older
+                          contracts) keeps its own name instead of showing the item id */}
+                      {(() => {
+                        const row = form.getFieldValue(["items", field.name]);
+                        const missing =
+                          row?.item &&
+                          row?.itemName &&
+                          !productList.some(
+                            (p) => String(p.product_id) === String(row.item),
+                          );
+                        return missing ? (
+                          <Select.Option
+                            key={`saved-${row.item}`}
+                            value={row.item}
+                          >
+                            {row.itemName}
+                          </Select.Option>
+                        ) : null;
+                      })()}
                     </Select>
                   </Form.Item>
                 </div>
