@@ -53,11 +53,7 @@ import {
   getCountryIsoByName,
   getStateIsoByName,
 } from "../../../../../../../utils/locationHelper";
-import {
-  ApprovalStatusTag,
-  ApprovalActions,
-} from "../../../../../../../components/common/MasterApproval";
-import { MASTER_ENDPOINTS } from "../../../../../../../api/masterApproval";
+import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
 import { useAuth } from "../../../../../../../context/AuthContext";
 
 import { API_BASE_URL } from "@/utils/config";
@@ -215,6 +211,7 @@ export default function VendorTab() {
       name: d.name || d.company_name,
       shortName: d.short_name,
       lsSerial: d.ls_serial_number,
+      dueDaysLimit: d.due_days_limit ?? undefined,
       legalName: d.legal_name,
       companyType: d.company_type,
       mobileNo1: d.mobile_no_1,
@@ -367,6 +364,13 @@ export default function VendorTab() {
       short_name: values.shortName,
       // LR serial used for this supplier's LR numbers in Purchase Invoice (blank = default SR/HLD series)
       ls_serial_number: values.lsSerial?.toString().trim() || null,
+      // Purchase Invoice payment due date = invoice date + these days (blank = the invoice form's default of 10 days)
+      due_days_limit:
+        values.dueDaysLimit === undefined ||
+        values.dueDaysLimit === null ||
+        values.dueDaysLimit === ""
+          ? null
+          : Number(values.dueDaysLimit),
       legal_name: values.legalName,
       company_type: values.companyType,
       mobile_no_1: values.mobileNo1?.toString(),
@@ -593,17 +597,6 @@ export default function VendorTab() {
       render: (_, r) => <ApprovalStatusTag record={r} />,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Approval</span>,
-      render: (_, record) => (
-        <ApprovalActions
-          record={record}
-          endpoint={MASTER_ENDPOINTS.vendor}
-          id={record.id}
-          onChanged={fetchVendors}
-        />
-      ),
-    },
-    {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
       render: (_, record) => (
         <div className="flex gap-3">
@@ -766,6 +759,23 @@ export default function VendorTab() {
                     disabled={viewMode}
                     placeholder="e.g. BHD or LR/BHD/"
                     maxLength={50}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={4}>
+                <Form.Item
+                  label="Due Days Limit"
+                  name="dueDaysLimit"
+                  tooltip="Purchase Invoice payment due date = invoice date + these days."
+                >
+                  <InputNumber
+                    className={inputClass}
+                    style={{ width: "100%" }}
+                    disabled={viewMode}
+                    min={0}
+                    max={3650}
+                    precision={0}
+                    placeholder="e.g. 30"
                   />
                 </Form.Item>
               </Col>
@@ -1263,7 +1273,7 @@ export default function VendorTab() {
                 <Form.Item
                   label="Status"
                   name="status"
-                  extra={!isAdmin ? "Only admin can change status. New records stay Inactive until approved." : undefined}
+                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
                 >
                   <Select
                     className={selectClass}

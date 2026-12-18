@@ -444,7 +444,8 @@ export const getSaleInvoiceIntransitVehicles = async (params = {}) => {
   });
 };
 
-export const getSaleInvoiceCustomerContractItems = async (customerId, vehicleNo = null) => {
+// forRate: all sale contracts of the customer (any status but Rejected/Cancelled, balance or not) for the Rate list
+export const getSaleInvoiceCustomerContractItems = async (customerId, vehicleNo = null, forRate = false) => {
   const { currentOrgId } = useSessionStore.getState();
   const cId = typeof customerId === "object" ? customerId?.customer_id : customerId;
   const vNo = typeof customerId === "object" ? customerId?.vehicle_no : vehicleNo;
@@ -454,6 +455,7 @@ export const getSaleInvoiceCustomerContractItems = async (customerId, vehicleNo 
     customer_id: cId,
   };
   if (vNo) params.vehicle_no = vNo;
+  if (forRate) params.for_rate = 1;
 
   try {
     const res = await api.get("/sales/invoices/customer-contract-items/", { params });
@@ -703,6 +705,15 @@ export const getStockStatusReport = async (params = {}) => {
   return await safeApiGet([
     "/sales/invoices/stock-status/",
     "/sales/sales-invoices/stock-status/",
+  ], { organisation: currentOrgId, ...params });
+};
+
+// Transit Loss: received invoice items that were disputed (claim), by Stock Received On date
+export const getTransitLossReport = async (params = {}) => {
+  const { currentOrgId } = useSessionStore.getState();
+  return await safeApiGet([
+    "/sales/invoices/transit-loss/",
+    "/sales/sales-invoices/transit-loss/",
   ], { organisation: currentOrgId, ...params });
 };
 

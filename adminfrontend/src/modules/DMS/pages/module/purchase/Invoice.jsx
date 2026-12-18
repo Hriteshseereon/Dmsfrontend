@@ -95,6 +95,15 @@ const fmtDate = (d) => {
   return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
+// Payment due days of a supplier (Supplier Master "Due Days Limit"); a supplier without one keeps the old 10 days
+const DEFAULT_DUE_DAYS = 10;
+const dueDaysOfSupplier = (supplier) => {
+  const n = supplier?.due_days_limit;
+  return n === null || n === undefined || n === "" || !Number.isFinite(Number(n))
+    ? DEFAULT_DUE_DAYS
+    : Number(n);
+};
+
 // "One Time Transport", however it is spelled in the Transport Master ("One-Time Transport", "ONE TIME")
 const isOneTimeTransport = (name) => /one[\s_-]*time/i.test(String(name || ""));
 
@@ -283,6 +292,15 @@ export default function PurchaseInvoice() {
 
   // "One Time Transport" (a Transport Master entry for occasional transporters): its Vehicle No is typed by hand
   const watchedTransportName = Form.useWatch("transport_name", form);
+
+  // Payment Due Date = date + the chosen supplier's Due Days Limit (Supplier Master)
+  const addDueDays = (date) => {
+    const supplierId = form.getFieldValue("vendor");
+    const supplier = [...(allVendorsList || []), ...(suppliers || [])].find(
+      (s) => supplierId && String(s.id) === String(supplierId),
+    );
+    return date.add(dueDaysOfSupplier(supplier), "day");
+  };
   const isOneTimeTransportSelected = isOneTimeTransport(watchedTransportName);
 
   // Known vehicles gathered from vehicle master + available vehicles + past table data for By Contract mode
@@ -453,7 +471,24 @@ export default function PurchaseInvoice() {
     // Add pending list
     result.push(...pendingList);
 
-    return result;
+    // Newest invoice on top: by Invoice Date, then by the time it was created (a merged row uses its
+    // newest invoice). Without this the merged / complete rows would all sit above the pending ones.
+    const sortStamp = (row) => {
+      const recs = row.isMergedRow ? row.underlyingRecords || [] : [row];
+      let invDate = 0;
+      let created = 0;
+      recs.forEach((rec) => {
+        const d = parseApiDate(rec.invoice_date);
+        if (d && d.valueOf() > invDate) invDate = d.valueOf();
+        const c = rec.created_at ? dayjs(rec.created_at).valueOf() : 0;
+        if (c && c > created) created = c;
+      });
+      return { invDate, created };
+    };
+    return result
+      .map((row) => ({ row, ...sortStamp(row) }))
+      .sort((a, b) => b.invDate - a.invDate || b.created - a.created)
+      .map((x) => x.row);
   }, [data]);
 
   // Invoice copies uploaded / pending per LR No, counted over every invoice (merged or still separate)
@@ -843,6 +878,13 @@ export default function PurchaseInvoice() {
       supplier_gst: supplierGst,
       place: supplierCity,
     });
+    // Payment Due Date follows the supplier's Due Days Limit
+    const invDateNow = parseApiDate(form.getFieldValue("invoice_date"));
+    if (invDateNow && invDateNow.isValid()) {
+      form.setFieldsValue({
+        payment_due_date: invDateNow.add(dueDaysOfSupplier(selectedSupplier), "day"),
+      });
+    }
     applySupplierPlaceAsDispatchFrom(supplierCity);
 
     // By Contract: LR No follows the supplier's LS Serial (Supplier Master). The prefix shows at once;
@@ -2971,7 +3013,7 @@ export default function PurchaseInvoice() {
               if (lrDate && lrDate.isValid()) {
                 form.setFieldsValue({
                   invoice_date: lrDate,
-                  payment_due_date: lrDate.add(10, "day"),
+                  payment_due_date: addDueDays(lrDate),
                 });
               }
             }
@@ -2979,7 +3021,7 @@ export default function PurchaseInvoice() {
               const invDate = parseApiDate(changedValues.invoice_date);
               if (invDate && invDate.isValid()) {
                 form.setFieldsValue({
-                  payment_due_date: invDate.add(10, "day"),
+                  payment_due_date: addDueDays(invDate),
                 });
               }
             }
@@ -3472,7 +3514,7 @@ export default function PurchaseInvoice() {
                         const parsed = parseApiDate(date);
                         if (parsed && parsed.isValid()) {
                           form.setFieldsValue({
-                            payment_due_date: parsed.add(10, "day"),
+                            payment_due_date: addDueDays(parsed),
                           });
                         }
                       }

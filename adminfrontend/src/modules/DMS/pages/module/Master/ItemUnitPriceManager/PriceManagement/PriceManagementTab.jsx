@@ -16,6 +16,65 @@ const PRICE_AUDIT_QUERY_KEY = "price-audit-logs";
 const toNumber = (v) =>
   v === null || v === undefined || v === "" ? null : Number(v);
 
+/* ================= PREVIOUS / CURRENT PRICE ================= */
+/**
+ * Price history of one item (newest first) -> Previous Price, Current Price and the difference.
+ *  - Current  = the latest price change (its price + date/time)
+ *  - Previous = the price before it, with the date/time it was set. When the price was changed several
+ *    times in one day, the previous one is the change just before the latest (not the first of the day).
+ *  - Diff     = Previous Price - Current Price
+ */
+const buildPriceSummary = (logs) => {
+  const list = (logs || []).filter((l) => l.action !== "DELETED");
+  const latest = list[0];
+  if (!latest) return { current: null, previous: null, diff: null };
+
+  const current = { price: toNumber(latest.new_final_price), at: latest.changed_at };
+  const prevPrice = toNumber(latest.old_final_price);
+  const previous =
+    prevPrice === null
+      ? null
+      : { price: prevPrice, at: list[1]?.changed_at || null };
+  const diff =
+    previous && current.price !== null ? previous.price - current.price : null;
+  return { current, previous, diff };
+};
+
+function PriceWithDate({ price, at }) {
+  if (price === null || price === undefined) {
+    return <span className="text-gray-400">-</span>;
+  }
+  return (
+    <div className="leading-tight">
+      <div className="font-semibold">{fmtPrice(price)}</div>
+      <div className="text-xs text-gray-500">{at || "-"}</div>
+    </div>
+  );
+}
+
+// Current price comes from the product's saved price (same cached query the Update box uses)
+function CurrentPriceCell({ item, current }) {
+  const { priceData } = useProductPrice(item.id);
+  const saved = toNumber(priceData?.rate);
+  return <PriceWithDate price={saved ?? current?.price ?? null} at={current?.at} />;
+}
+
+function DiffCell({ diff }) {
+  if (diff === null || diff === undefined) {
+    return <span className="text-gray-400">-</span>;
+  }
+  const n = Number(diff);
+  // Previous - Current: positive = the price came down, negative = it went up
+  const color = n > 0 ? "text-green-600" : n < 0 ? "text-red-600" : "text-gray-500";
+  const sign = n > 0 ? "+" : n < 0 ? "-" : "";
+  return (
+    <span className={`font-semibold ${color}`}>
+      {sign}
+      {fmtPrice(Math.abs(n))}
+    </span>
+  );
+}
+
 /* ================= PRICE EDITOR (one per row) ================= */
 /**
  * Price input + Update button for a single product row.
@@ -129,11 +188,17 @@ export default function PriceManagementTab({ items, loading = false }) {
   const refreshAuditLogs = () =>
     queryClient.invalidateQueries({ queryKey: [PRICE_AUDIT_QUERY_KEY] });
 
-  // API returns newest first -> the first log seen for a product is its latest
-  const latestLogByProduct = useMemo(() => {
-    const map = {};
+  // API returns newest first. The base price is changed through the Price Update master, so only its
+  // history counts here (item unit-price rows have their own prices).
+  const summaryByProduct = useMemo(() => {
+    const byProduct = {};
     (auditLogs || []).forEach((log) => {
-      if (!map[log.product]) map[log.product] = log;
+      if (log.source && log.source !== "PRICE_UPDATE_MASTER") return;
+      (byProduct[log.product] = byProduct[log.product] || []).push(log);
+    });
+    const map = {};
+    Object.keys(byProduct).forEach((id) => {
+      map[id] = buildPriceSummary(byProduct[id]);
     });
     return map;
   }, [auditLogs]);
@@ -300,11 +365,6 @@ export default function PriceManagementTab({ items, loading = false }) {
       onCell: hideOnGroupHeader,
     },
     {
-      title: headerTitle("Company"),
-      dataIndex: "company_group_name",
-      onCell: hideOnGroupHeader,
-    },
-    {
       title: headerTitle("Base Unit"),
       dataIndex: "base_unit",
       onCell: hideOnGroupHeader,
@@ -315,12 +375,41 @@ export default function PriceManagementTab({ items, loading = false }) {
       onCell: hideOnGroupHeader,
     },
     {
-      title: headerTitle("Upper Unit"),
-      dataIndex: "upper_unit",
+      title: headerTitle("Previous Price (Date)"),
+      width: 190,
       onCell: hideOnGroupHeader,
+      render: (_, record) =>
+        record.isGroupHeader ? null : (
+          <PriceWithDate
+            price={summaryByProduct[record.id]?.previous?.price}
+            at={summaryByProduct[record.id]?.previous?.at}
+          />
+        ),
     },
     {
-      title: headerTitle("Price"),
+      title: headerTitle("Current Price (Date/Time)"),
+      width: 200,
+      onCell: hideOnGroupHeader,
+      render: (_, record) =>
+        record.isGroupHeader ? null : (
+          <CurrentPriceCell
+            item={record}
+            current={summaryByProduct[record.id]?.current}
+          />
+        ),
+    },
+    {
+      title: headerTitle("Diff. from Previous Price"),
+      width: 170,
+      align: "right",
+      onCell: hideOnGroupHeader,
+      render: (_, record) =>
+        record.isGroupHeader ? null : (
+          <DiffCell diff={summaryByProduct[record.id]?.diff} />
+        ),
+    },
+    {
+      title: headerTitle("Update Price"),
       width: 300,
       onCell: hideOnGroupHeader,
       render: (_, record) =>
@@ -331,27 +420,6 @@ export default function PriceManagementTab({ items, loading = false }) {
             onUpdated={refreshAuditLogs}
           />
         ),
-    },
-    {
-      title: headerTitle("Last Price Update"),
-      width: 210,
-      onCell: hideOnGroupHeader,
-      render: (_, record) => {
-        if (record.isGroupHeader) return null;
-        const log = latestLogByProduct[record.id];
-        if (!log) return <span className="text-gray-400">No change yet</span>;
-        return (
-          <div className="leading-tight">
-            <div className="font-medium">
-              {log.action === "DELETED" ? "Removed" : fmtPrice(log.new_final_price)}
-            </div>
-            <div className="text-xs text-gray-500">
-              {log.changed_at}
-              {log.changed_by_name ? ` · ${log.changed_by_name}` : ""}
-            </div>
-          </div>
-        );
-      },
     },
   ];
 
@@ -471,7 +539,7 @@ export default function PriceManagementTab({ items, loading = false }) {
         dataSource={tableData}
         loading={loading}
         pagination={false}
-        scroll={{ x: 1200 }}
+        scroll={{ x: 1400 }}
         style={{ marginTop: 16 }}
       />
 
