@@ -303,6 +303,7 @@ export default function VendorTab() {
           }
         : {},
       plants: (d.plants || []).map((p) => ({
+        id: p.id,
         plantName: p.name || p.plant_name,
         address: p.address,
         phoneNo: p.phone_number || p.phone_no,
@@ -421,6 +422,7 @@ export default function VendorTab() {
           ]
         : [],
       plants: (values.plants || []).map((p) => ({
+        id: p.id || undefined,
         name: p.plantName,
         address: p.address,
         fax_no: p.faxNo,
@@ -1501,6 +1503,9 @@ export default function VendorTab() {
                       }
                       style={{ marginBottom: 16, border: "1px solid #ffc877" }}
                     >
+                      <Form.Item {...restField} name={[name, "id"]} hidden>
+                        <Input />
+                      </Form.Item>
                       <Row gutter={24}>
                         <Col span={6}>
                           <Form.Item
