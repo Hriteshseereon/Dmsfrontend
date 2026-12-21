@@ -150,7 +150,18 @@ const ITEM_GRID_TEMPLATE =
   "3.2fr 1.1fr 1.0fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
 // Direct invoice: no contract, so the Souda No and Contract Qty columns are left out (14 columns)
 const ITEM_GRID_TEMPLATE_DIRECT =
-  "3.6fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+  "3.3fr 1.0fr 0.8fr 0.8fr 1.5fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+
+// A sale contract's Contract Rate includes GST. Its "Rate" (shown next to it on the contract screen)
+// is the rate without GST: Contract Rate / (1 + GST%), 2 decimals. The invoice Rate is that one,
+// so Taxable Amt = Qty x Rate and the GST is added on top (Total = Qty x Contract Rate).
+const contractTaxableRate = (ci) => {
+  const contractRate = Number(ci?.rate || 0);
+  const gst = Number(ci?.gst_percent ?? ci?.gst_percentage ?? 0);
+  return gst > 0
+    ? Number((contractRate / (1 + gst / 100)).toFixed(2))
+    : Number(contractRate.toFixed(2));
+};
 
 // Weight of one unit in Kg from the Item Master (the grams figure is more exact when both agree)
 const productWeightKg = (product, kind) => {
@@ -782,7 +793,7 @@ export default function SaleInvoice() {
   const pickContractRate = (rowIdx, ci) => {
     const items = [...(form.getFieldValue("items") || [])];
     if (!items[rowIdx] || !ci) return;
-    items[rowIdx] = { ...items[rowIdx], rate: Number(ci.rate || 0) };
+    items[rowIdx] = { ...items[rowIdx], rate: contractTaxableRate(ci) };
     form.setFieldsValue({ items });
     handleItemFieldChange(rowIdx);
     setOpenRateIdx(null);
@@ -3001,7 +3012,7 @@ export default function SaleInvoice() {
                                           : `₹${Number(value).toFixed(2)}`)
                                       }
                                       popupMatchSelectWidth={false}
-                                      dropdownStyle={{ minWidth: 650, borderRadius: 8, padding: 4 }}
+                                      dropdownStyle={{ minWidth: 760, borderRadius: 8, padding: 4 }}
                                       onChange={(val, option) =>
                                         pickContractRate(field.name, option?.data)
                                       }
@@ -3010,7 +3021,7 @@ export default function SaleInvoice() {
                                           <div
                                             style={{
                                               display: "grid",
-                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr",
+                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
                                               gap: 8,
                                               padding: "8px 12px",
                                               background: "#FEF3C7",
@@ -3026,6 +3037,7 @@ export default function SaleInvoice() {
                                             <span>Used</span>
                                             <span>Balance</span>
                                             <span>Unit</span>
+                                            <span>Contract Rate</span>
                                             <span>Rate</span>
                                           </div>
                                           {menu}
@@ -3035,17 +3047,17 @@ export default function SaleInvoice() {
                                       {contractRates.map((ci) => (
                                         <Option
                                           key={ci.sale_contract_item_id}
-                                          value={Number(ci.rate || 0)}
-                                          label={`₹${Number(ci.rate || 0).toFixed(2)}${
-                                            ci.souda_no ? ` (${ci.souda_no})` : ""
-                                          }`}
+                                          value={contractTaxableRate(ci)}
+                                          label={`₹${Number(ci.rate || 0).toFixed(2)} (₹${contractTaxableRate(
+                                            ci,
+                                          ).toFixed(2)})${ci.souda_no ? ` (${ci.souda_no})` : ""}`}
                                           data={ci}
                                           className="contract-rate-row"
                                         >
                                           <div
                                             style={{
                                               display: "grid",
-                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr",
+                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
                                               gap: 8,
                                               fontSize: 12,
                                             }}
@@ -3067,6 +3079,9 @@ export default function SaleInvoice() {
                                             <span>{ci.unit || "-"}</span>
                                             <span className="font-bold text-green-700">
                                               ₹{Number(ci.rate || 0).toFixed(2)}
+                                            </span>
+                                            <span className="font-bold text-blue-700">
+                                              ₹{contractTaxableRate(ci).toFixed(2)}
                                             </span>
                                           </div>
                                         </Option>
