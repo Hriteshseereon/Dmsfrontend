@@ -61,6 +61,26 @@ const { Option } = Select;
 const inputClass = "border-amber-400 h-8";
 const selectClass = "border-amber-400 h-8 w-full";
 
+// CUST-000001, CUST-000002 ... -> 1, 2 ... (null when the record has no code yet)
+const customerCodeNumber = (code) => {
+  const m = String(code || "").match(/(\d+)\s*$/);
+  return m ? parseInt(m[1], 10) : null;
+};
+// sortOrder is given by the table sorter ("ascend" / "descend"), undefined for a plain .sort()
+const compareCustomerCode = (a, b, sortOrder) => {
+  const na = customerCodeNumber(a?.customer_code);
+  const nb = customerCodeNumber(b?.customer_code);
+  if ((na === null) !== (nb === null)) {
+    // a record without a code stays at the bottom whichever way the column is sorted
+    const last = sortOrder === "descend" ? -1 : 1;
+    return na === null ? last : -last;
+  }
+  if (na !== nb) return na < nb ? -1 : 1;
+  return String(a?.customer_code || "").localeCompare(
+    String(b?.customer_code || ""),
+  );
+};
+
 // ── Auto-save interval (ms) ──────────────────────────────────────────────────
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 
@@ -231,7 +251,7 @@ export default function CustomerTab() {
       setLoading(true);
       const res = await getAdminCustomers();
       const list = Array.isArray(res) ? res : res?.results || [];
-      setData(list);
+      setData([...list].sort(compareCustomerCode));
     } catch {
       message.error("Failed to fetch customers");
     } finally {
@@ -557,6 +577,8 @@ export default function CustomerTab() {
     {
       title: <span className="text-amber-700 font-semibold">Code</span>,
       dataIndex: "customer_code",
+      sorter: compareCustomerCode,
+      defaultSortOrder: "ascend",
       render: (text) => <span className="text-amber-800">{text}</span>,
     },
     {
@@ -573,8 +595,17 @@ export default function CustomerTab() {
     },
     {
       title: <span className="text-amber-700 font-semibold">Mobile</span>,
-      dataIndex: "phone_number",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      dataIndex: "mobile_number",
+      // Mobile Number is the mandatory field of the form; Phone Number is optional. Records that
+      // came from the customer sign-up only have phone/whatsapp, so fall back to those.
+      render: (_, record) => (
+        <span className="text-amber-800">
+          {record.mobile_number ||
+            record.phone_number ||
+            record.whatsapp_number ||
+            "-"}
+        </span>
+      ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Type</span>,
