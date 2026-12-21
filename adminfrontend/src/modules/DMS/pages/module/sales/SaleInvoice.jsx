@@ -180,7 +180,8 @@ export default function SaleInvoice() {
 
   // Main list states
   const [invoices, setInvoices] = useState([]);
-  const [loading, setLoading] = useState(false);
+  // starts true: the list is fetched as soon as the page opens, so the table shows the loader from the first paint
+  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [searchText, setSearchText] = useState("");
 

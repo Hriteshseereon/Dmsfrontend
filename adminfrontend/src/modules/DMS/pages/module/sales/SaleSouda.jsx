@@ -131,6 +131,8 @@ const SUMMARY_GRID_COLUMN = {
 const ITEM_FORM_MIN_WIDTH = 1430;
 
 export default function SalesSouda() {
+  // true while the contract list is being fetched (starts true so the table never flashes "No data")
+  const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
@@ -468,6 +470,7 @@ export default function SalesSouda() {
   };
 
   const fetchSalesContracts = async () => {
+    setLoading(true);
     try {
       const res = await getSalescontractGroups(); // or whatever API fetches all contracts
       console.log("Fetched sales contracts:", res);
@@ -516,6 +519,8 @@ export default function SalesSouda() {
       setData(mappedData);
     } catch (err) {
       console.error("Failed to fetch sales contracts", err);
+    } finally {
+      setLoading(false);
     }
   };
   // payload for create sales contract
@@ -2450,6 +2455,7 @@ export default function SalesSouda() {
         <Table
           columns={columns}
           dataSource={data}
+          loading={loading}
           pagination={false}
           scroll={{
             x: 1500,
