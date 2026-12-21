@@ -140,6 +140,8 @@ export default function PurchaseSouda() {
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  // true when the edit window was opened with the Approve button of a Pending contract
+  const [isApproving, setIsApproving] = useState(false);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const currentOrgId = useSessionStore.getState();
@@ -263,7 +265,7 @@ export default function PurchaseSouda() {
       setLoading(false);
     }
   };
-  const handleEditClick = async (record) => {
+  const handleEditClick = async (record, { approving = false } = {}) => {
     try {
       setLoading(true);
 
@@ -328,13 +330,16 @@ export default function PurchaseSouda() {
         from_date: parseApiDate(res.from_date),
         to_date: parseApiDate(res.to_date),
 
-        status: res.status,
+        // Approve button: only a contract that is still Pending is put up for approval,
+        // the user then checks it and saves to approve
+        status: approving && res.status === "Pending" ? "Approved" : res.status,
 
         items: computed.items,
         orderTotals: computed.orderTotals,
       };
 
       editForm.setFieldsValue(formattedData);
+      setIsApproving(approving && res.status === "Pending");
 
       setSelectedRecord({
         ...res,
@@ -412,7 +417,11 @@ export default function PurchaseSouda() {
       setIsEditModalOpen(false);
       editForm.resetFields();
       fetchPurchaseContracts(); // refresh table
-      alert("Purchase Contract updated successfully");
+      alert(
+        selectedRecord?.status !== "Approved" && values.status === "Approved"
+          ? "Purchase Contract approved successfully"
+          : "Purchase Contract updated successfully",
+      );
     } catch (error) {
       console.error("Update failed:", error);
       console.error("Backend error response:", error?.response?.data);
@@ -506,16 +515,9 @@ export default function PurchaseSouda() {
       setLoading(false);
     }
   };
-  // satus to add in the table for direct status change button
-  const handleApprove = async (record) => {
-    await updatePurchaseContract(record.key, {
-      status: "Approved",
-    });
-
-    message.success("Approved Successfully");
-
-    fetchPurchaseContracts();
-  };
+  // Approve button: opens the same edit window (Status already set to Approved).
+  // The contract is approved only when the user saves it, closing the window leaves it Pending.
+  const handleApprove = (record) => handleEditClick(record, { approving: true });
 
   const handleCancel = async (record) => {
     await updatePurchaseContract(record.key, {
@@ -1816,6 +1818,14 @@ export default function PurchaseSouda() {
           layout="vertical"
           onFinish={handleEditSubmit} // ✅ THIS IS WHERE YOU ADD
         >
+          {isApproving && selectedRecord?.status === "Pending" && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="This contract is waiting for approval. Check it, then click Update to approve it. Close this window to keep it Pending."
+            />
+          )}
           {selectedRecord?.status === "Approved" && (
             <Alert
               type="info"
