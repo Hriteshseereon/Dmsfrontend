@@ -58,6 +58,11 @@ const extractArray = (res) => {
 // Supplier filter value that means "every supplier" (no supplier is sent to the API)
 const ALL_SUPPLIERS = "ALL";
 
+// Location filter of the Physical Stock and Summary Stock Statement tabs: All, Direct Transit Sale or one branch
+const LOC_ALL = "all";
+const LOC_DIRECT = "direct";
+const DIRECT_LABEL = "Direct Transit Sale";
+
 // 0 -> A, 1 -> B ... 25 -> Z, 26 -> AA
 const groupLetter = (index) => {
   let n = index;
@@ -139,7 +144,8 @@ export default function StockReport() {
 
   // Common Filter State
   const [selectedSupplier, setSelectedSupplier] = useState(ALL_SUPPLIERS);
-  const [selectedPlant, setSelectedPlant] = useState("direct");
+  // Only Physical Stock and the Summary Statement use it (In-Transit shows all the stock on the road)
+  const [selectedPlant, setSelectedPlant] = useState(LOC_ALL);
 
   // Tab 1 (Stock Status) Filters & Data
   const [asOnDate, setAsOnDate] = useState(dayjs());
@@ -182,12 +188,15 @@ export default function StockReport() {
         setSuppliers(extractArray(supRes.value));
       }
 
-      // Direct + the depots that the Receive form offers
+      // All + Direct Transit Sale + the branches that the Receive form offers ("<Branch> - Godown")
       const depots =
         depoRes.status === "fulfilled" && depoRes.value ? normalizeDepots(depoRes.value) : [];
       setPlants([
-        { id: "direct", name: "Direct", short_name: "Direct", is_direct: true },
-        ...depots.filter((d) => String(d.name).toLowerCase() !== "direct"),
+        { id: LOC_ALL, name: "All", label: "All", is_all: true },
+        { id: LOC_DIRECT, name: "Direct", label: DIRECT_LABEL, short_name: "Direct", is_direct: true },
+        ...depots
+          .filter((d) => String(d.name).toLowerCase() !== "direct")
+          .map((d) => ({ ...d, label: `${d.name} - Godown` })),
       ]);
     } catch (err) {
       console.error("Error loading stock report masters:", err);
@@ -196,19 +205,23 @@ export default function StockReport() {
     }
   };
 
-  // Filters shared by every report: supplier (omitted for "All"), Direct / depot
+  // Filters shared by every report: supplier (omitted for "All") and the location.
+  // In-Transit has no location filter (all the stock on the road), and "All" means every location.
   const buildCommonParams = () => {
+    const supplier =
+      selectedSupplier && selectedSupplier !== ALL_SUPPLIERS ? { supplier_name: selectedSupplier } : {};
+    if (activeTab === "intransit" || selectedPlant === LOC_ALL) {
+      return { all_locations: true, ...supplier };
+    }
     const isDirect =
-      String(selectedPlant).toLowerCase() === "direct" || selectedPlant === undefined;
+      String(selectedPlant).toLowerCase() === LOC_DIRECT || selectedPlant === undefined;
     const plantObj = plants.find((p) => String(p.id || p.name) === String(selectedPlant));
     const params = {
       plant_name: isDirect ? "Direct" : plantObj?.name || selectedPlant || "Depo",
       is_direct: isDirect,
+      ...supplier,
     };
     if (!isDirect && plantObj?.id) params.depo_id = plantObj.id;
-    if (selectedSupplier && selectedSupplier !== ALL_SUPPLIERS) {
-      params.supplier_name = selectedSupplier;
-    }
     return params;
   };
 
@@ -237,8 +250,9 @@ export default function StockReport() {
 
   /* ---------------- FETCH SUMMARY STOCK STATEMENT (TAB 2) ---------------- */
   const fetchSummaryStatement = async () => {
-    if (!fromDate || !toDate) {
-      message.warning("Please select From Date and To Date");
+    // Receipt and Issued are the totals upto this date (there is no From Date here)
+    if (!toDate) {
+      message.warning("Please select the Upto Date");
       return;
     }
 
@@ -246,7 +260,6 @@ export default function StockReport() {
     try {
       const params = {
         ...buildCommonParams(),
-        from_date: fromDate.format("YYYY-MM-DD"),
         to_date: toDate.format("YYYY-MM-DD"),
       };
 
@@ -332,6 +345,9 @@ export default function StockReport() {
   const stockTitle = activeTab === "physical" ? "PHYSICAL STOCK" : "IN-TRANSIT STOCK";
   const supplierLabel =
     selectedSupplier && selectedSupplier !== ALL_SUPPLIERS ? selectedSupplier : "All Suppliers";
+  // All / Direct Transit Sale / "<Branch> - Godown"
+  const selectedPlantObj = plants.find((p) => String(p.id || p.name) === String(selectedPlant));
+  const locationLabel = selectedPlantObj?.label || selectedPlantObj?.name || "All";
 
   /* ---------------- EXCEL EXPORT HANDLERS ---------------- */
   const exportStockStatusExcel = () => {
@@ -453,7 +469,6 @@ export default function StockReport() {
         "SL. NO.": grp.letter,
         "ITEM NAME / FLAVOUR": grp.group_name,
         UNIT: "",
-        "OB QTY": "",
         "RECEIPT QTY": "",
         "ISSUED QTY": "",
         "BALANCE QTY.": "",
@@ -467,7 +482,6 @@ export default function StockReport() {
           "SL. NO.": it.display_sl,
           "ITEM NAME / FLAVOUR": it.item_name,
           UNIT: it.unit,
-          "OB QTY": Number(it.ob_qty || 0),
           "RECEIPT QTY": Number(it.receipt_qty || 0),
           "ISSUED QTY": Number(it.issued_qty || 0),
           "BALANCE QTY.": Number(it.balance_qty || 0),
@@ -482,7 +496,6 @@ export default function StockReport() {
           "SL. NO.": "",
           "ITEM NAME / FLAVOUR": `SUBTOTAL (${grp.group_name})`,
           UNIT: "",
-          "OB QTY": Number(grp.subtotal.ob_qty || 0),
           "RECEIPT QTY": Number(grp.subtotal.receipt_qty || 0),
           "ISSUED QTY": Number(grp.subtotal.issued_qty || 0),
           "BALANCE QTY.": Number(grp.subtotal.balance_qty || 0),
@@ -498,7 +511,6 @@ export default function StockReport() {
         "SL. NO.": "TOTAL",
         "ITEM NAME / FLAVOUR": "GRAND TOTAL",
         UNIT: "",
-        "OB QTY": Number(summaryData.grand_total.ob_qty || 0),
         "RECEIPT QTY": Number(summaryData.grand_total.receipt_qty || 0),
         "ISSUED QTY": Number(summaryData.grand_total.issued_qty || 0),
         "BALANCE QTY.": Number(summaryData.grand_total.balance_qty || 0),
@@ -510,7 +522,7 @@ export default function StockReport() {
 
     exportToExcel(
       rows,
-      `Summary_Stock_Statement_${fromDate.format("DD_MM_YYYY")}_to_${toDate.format("DD_MM_YYYY")}`,
+      `Summary_Stock_Statement_upto_${toDate.format("DD_MM_YYYY")}`,
       "SummaryStock"
     );
   };
@@ -629,8 +641,9 @@ export default function StockReport() {
             </div>
           </Col>
 
-          {/* 2. Depo / Direct (Transit Loss lists every location, so it has no such filter) */}
-          {activeTab !== "loss" && (
+          {/* 2. Depo / Direct: only Physical Stock and the Summary Statement have it.
+              In-Transit shows all the stock on the road and Transit Loss lists every location. */}
+          {(activeTab === "physical" || activeTab === "summary") && (
           <Col xs={24} sm={12} md={5}>
             <div>
               <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
@@ -649,10 +662,11 @@ export default function StockReport() {
                 {plants.map((p, idx) => {
                   const pId = p.id || p.plant_id || p.pk || idx;
                   const pName =
+                    p.label ||
                     p.name ||
                     p.plant_name ||
                     p.short_name ||
-                    (p.is_direct ? "Direct" : `Plant #${pId}`);
+                    (p.is_direct ? DIRECT_LABEL : `Plant #${pId}`);
                   return (
                     <Option key={String(pId)} value={String(pId)}>
                       {pName}
@@ -683,26 +697,29 @@ export default function StockReport() {
             </Col>
           ) : (
             <>
-              <Col xs={24} sm={12} md={3}>
+              {/* The Summary Stock Statement shows the totals received / issued upto a date, so no From Date */}
+              {activeTab !== "summary" && (
+                <Col xs={24} sm={12} md={3}>
+                  <div>
+                    <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
+                      <CalendarOutlined className="text-amber-600" />
+                      FROM DATE
+                    </label>
+                    <AppDatePicker
+                      className="w-full font-semibold"
+                      style={{ height: "38px", fontSize: "13px" }}
+                      value={fromDate}
+                      onChange={(d) => setFromDate(d || fyStartOf(selectedFY))}
+                      allowClear={false}
+                    />
+                  </div>
+                </Col>
+              )}
+              <Col xs={24} sm={12} md={activeTab === "summary" ? 5 : 3}>
                 <div>
                   <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
                     <CalendarOutlined className="text-amber-600" />
-                    FROM DATE
-                  </label>
-                  <AppDatePicker
-                    className="w-full font-semibold"
-                    style={{ height: "38px", fontSize: "13px" }}
-                    value={fromDate}
-                    onChange={(d) => setFromDate(d || fyStartOf(selectedFY))}
-                    allowClear={false}
-                  />
-                </div>
-              </Col>
-              <Col xs={24} sm={12} md={3}>
-                <div>
-                  <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
-                    <CalendarOutlined className="text-amber-600" />
-                    TO DATE
+                    {activeTab === "summary" ? "UPTO DATE" : "TO DATE"}
                   </label>
                   <AppDatePicker
                     className="w-full font-semibold"
@@ -832,9 +849,9 @@ export default function StockReport() {
                     ? statusData.company_name || selectedSupplier
                     : supplierLabel}
                 </span>
-                {statusData.depo_name && (
+                {activeTab === "physical" && (
                   <span className="ml-4 text-amber-900 font-bold">
-                    | DEPO / DIRECT: {statusData.depo_name}
+                    | DEPO / DIRECT: {locationLabel}
                   </span>
                 )}
               </div>
@@ -1195,10 +1212,9 @@ export default function StockReport() {
               <Empty
                 description={
                   <div className="text-gray-600 font-medium">
-                    No summary stock movements found for{" "}
+                    No stock received or issued found for{" "}
                     <strong className="text-amber-800">{supplierLabel}</strong>{" "}
-                    between {fromDate ? fromDate.format("DD-MM-YYYY") : "-"} and{" "}
-                    {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
+                    upto {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
                   </div>
                 }
               />
@@ -1245,11 +1261,9 @@ export default function StockReport() {
                     ? summaryData.company_name || selectedSupplier
                     : supplierLabel}
                 </span>
-                {summaryData.depo_name && (
-                  <span className="ml-4 text-amber-900 font-bold">
-                    | DEPO / DIRECT: {summaryData.depo_name}
-                  </span>
-                )}
+                <span className="ml-4 text-amber-900 font-bold">
+                  | DEPO / DIRECT: {locationLabel}
+                </span>
               </div>
 
               {/* Sub-Header 2: Period */}
@@ -1264,12 +1278,9 @@ export default function StockReport() {
                   textTransform: "uppercase",
                 }}
               >
-                SUMMERY STOCK STATEMENT FOR THE PERIOD FROM :{" "}
+                SUMMARY STOCK STATEMENT - TOTAL RECEIPT &amp; ISSUED UPTO :{" "}
                 <span className="font-mono font-extrabold text-amber-950">
-                  {summaryData.period ||
-                    `DT ${fromDate ? fromDate.format("DD/MM/YYYY") : "-"} TO DT ${
-                      toDate ? toDate.format("DD/MM/YYYY") : "-"
-                    }`}
+                  {summaryData.period || `DT ${toDate ? toDate.format("DD/MM/YYYY") : "-"}`}
                 </span>
               </div>
 
@@ -1301,9 +1312,6 @@ export default function StockReport() {
                       </th>
                       <th style={{ border: "1px solid #CA8A04", padding: "7px 6px", width: "75px" }}>
                         UNIT
-                      </th>
-                      <th style={{ border: "1px solid #CA8A04", padding: "7px 8px", width: "95px", textAlign: "right" }}>
-                        OB QTY
                       </th>
                       <th style={{ border: "1px solid #CA8A04", padding: "7px 8px", width: "100px", textAlign: "right" }}>
                         RECEIPT QTY
@@ -1341,7 +1349,7 @@ export default function StockReport() {
                             {grp.letter}
                           </td>
                           <td
-                            colSpan={9}
+                            colSpan={8}
                             style={{
                               border: "1px solid #86EFAC",
                               padding: "6px 12px",
@@ -1391,16 +1399,6 @@ export default function StockReport() {
                               }}
                             >
                               {it.unit}
-                            </td>
-                            <td
-                              style={{
-                                border: "1px solid #E5E7EB",
-                                padding: "6px 8px",
-                                textAlign: "right",
-                                color: "#4B5563",
-                              }}
-                            >
-                              {formatNum(it.ob_qty, 3)}
                             </td>
                             <td
                               style={{
@@ -1500,15 +1498,6 @@ export default function StockReport() {
                                 textAlign: "right",
                               }}
                             >
-                              {formatNum(grp.subtotal.ob_qty, 3)}
-                            </td>
-                            <td
-                              style={{
-                                border: "1px solid #86EFAC",
-                                padding: "6px 8px",
-                                textAlign: "right",
-                              }}
-                            >
                               {formatNum(grp.subtotal.receipt_qty, 3)}
                             </td>
                             <td
@@ -1586,16 +1575,6 @@ export default function StockReport() {
                           }}
                         >
                           TOTAL
-                        </td>
-                        <td
-                          style={{
-                            border: "1.5px solid #F87171",
-                            padding: "8px",
-                            textAlign: "right",
-                            fontWeight: 900,
-                          }}
-                        >
-                          {formatNum(summaryData.grand_total.ob_qty, 3)}
                         </td>
                         <td
                           style={{

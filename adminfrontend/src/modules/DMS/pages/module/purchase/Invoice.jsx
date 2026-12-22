@@ -61,6 +61,7 @@ import {
 } from "../../../../../utils/financialYearValidation";
 import AppDatePicker from "../../../../../components/AppDatePicker";
 import useSessionStore from "../../../../../store/sessionStore";
+import { roundInvoiceTotal } from "../../../helpers/roundOff";
 import {
   getDispatchFromOptions,
   getDispatchToOptions,
@@ -207,6 +208,13 @@ const checkUploadSize = (file, otherFile) => {
 
 // An invoice counts as "uploaded" only when its copy file really exists
 const hasInvoiceCopy = (inv) => Boolean(inv.invoice_copy_url || inv.invoice_copy || inv.file);
+
+// What the list shows as an invoice's amount: the Grand Total (Total after round off). An invoice saved
+// before Grand Total existed (0) falls back to its Total Amount.
+const invoiceGrandTotal = (inv) => {
+  const grand = Number(inv?.grand_total);
+  return grand > 0 ? grand : Number(inv?.total_amount || 0);
+};
 const lrCopyUrl = (inv) => inv?.lr_copy_url || inv?.lr_copy || null;
 // Invoices of the same supplier under the same LR No belong together; null when there is no LR No
 const lrGroupKey = (inv) => {
@@ -433,6 +441,7 @@ export default function PurchaseInvoice() {
           (sum, i) => sum + Number(i.total_amount || 0),
           0,
         );
+        const grandTotalSum = group.items.reduce((sum, i) => sum + invoiceGrandTotal(i), 0);
         const totalNetWeight = group.items.reduce(
           (sum, i) => sum + Number(i.total_net_weight || 0),
           0,
@@ -454,6 +463,7 @@ export default function PurchaseInvoice() {
           invoice_date: group.items[0]?.invoice_date || null,
           total_qty: Number(totalQty.toFixed(3)),
           total_amount: Number(totalAmount.toFixed(2)),
+          grand_total: Number(grandTotalSum.toFixed(2)),
           total_net_weight: Number(totalNetWeight.toFixed(3)),
           payment_due_date: group.items[0]?.payment_due_date || null,
           invoice_upload_status: "Uploaded",
@@ -1761,9 +1771,7 @@ export default function PurchaseInvoice() {
     // Auto round-off calculation:
     // If decimal < .50, round down (round_off_amount is negative)
     // If decimal >= .50, round up (round_off_amount is positive)
-    const roundedTotal = Math.round(totalAmount);
-    const autoRoundOff = Number((roundedTotal - totalAmount).toFixed(2));
-    const finalGrandTotal = Number(roundedTotal.toFixed(2));
+    const { grandTotal: finalGrandTotal, roundOff: autoRoundOff } = roundInvoiceTotal(totalAmount);
 
     form.setFieldsValue({
       gross_weight: roundTon(totalGrossWt),
@@ -2312,7 +2320,7 @@ export default function PurchaseInvoice() {
       "Invoice No": item.invoice_no,
       "Invoice Date": fmtDate(item.invoice_date),
       "Total Qty": item.total_qty,
-      "Total Amount": item.total_amount,
+      "Grand Total": invoiceGrandTotal(item),
       "Net Weight": item.total_net_weight,
       "Payment Due Date": fmtDate(item.payment_due_date),
       Status: hasInvoiceCopy(item) ? "Uploaded" : "Pending",
@@ -2485,10 +2493,10 @@ export default function PurchaseInvoice() {
       dataIndex: "total_qty",
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Amount</span>,
-      dataIndex: "total_amount",
-      render: (val) =>
-        `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
+      title: <span className="text-amber-700 font-semibold">Grand Total</span>,
+      dataIndex: "grand_total",
+      render: (_, record) =>
+        `₹${invoiceGrandTotal(record).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
       title: twoLineTitle("Total Net Wt", "(Ton)"),
@@ -2675,10 +2683,10 @@ export default function PurchaseInvoice() {
       dataIndex: "total_qty",
     },
     {
-      title: <span className="text-amber-700 font-semibold">Total Amount</span>,
-      dataIndex: "total_amount",
-      render: (val) =>
-        `₹${Number(val || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
+      title: <span className="text-amber-700 font-semibold">Grand Total</span>,
+      dataIndex: "grand_total",
+      render: (_, record) =>
+        `₹${invoiceGrandTotal(record).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`,
     },
     {
       title: twoLineTitle("Total Net Wt", "(Ton)"),
@@ -4651,10 +4659,10 @@ export default function PurchaseInvoice() {
                   name="round_off_amount"
                 >
                   <InputNumber
-                    className="w-full font-semibold text-xs border-amber-300!"
-                    onChange={() => recalculateGrandTotals()}
+                    readOnly
+                    controls={false}
+                    className="w-full bg-gray-50! font-semibold text-xs border-amber-300!"
                     precision={2}
-                    step={0.01}
                     placeholder="0.00"
                     style={{ height: "32px" }}
                   />

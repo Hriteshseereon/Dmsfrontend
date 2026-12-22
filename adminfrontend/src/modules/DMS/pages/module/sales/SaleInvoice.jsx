@@ -66,6 +66,7 @@ import {
 } from "../../../../../utils/financialYearValidation";
 import AppDatePicker from "../../../../../components/AppDatePicker";
 import useSessionStore from "../../../../../store/sessionStore";
+import { roundInvoiceTotal } from "../../../helpers/roundOff";
 
 dayjs.extend(customParseFormat);
 
@@ -150,7 +151,25 @@ const ITEM_GRID_TEMPLATE =
   "3.2fr 1.1fr 1.0fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
 // Direct invoice: no contract, so the Souda No and Contract Qty columns are left out (14 columns)
 const ITEM_GRID_TEMPLATE_DIRECT =
-  "3.3fr 1.0fr 0.8fr 0.8fr 1.5fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+  "3.6fr 1.0fr 0.8fr 0.8fr 1.0fr 0.8fr 0.8fr 1.0fr 1.25fr 0.95fr 0.95fr 0.95fr 1.35fr 60px";
+
+// Digits only, at most `max` of them (E-waybill No is 12 digits, E-Invoice No is 15)
+const digitsOnly = (max) => (value) => String(value ?? "").replace(/\D/g, "").slice(0, max);
+
+// A new empty item row (Direct). Nothing is counted in the totals until an item is picked.
+const blankItemRow = () => ({
+  actual_qty: 0,
+  free_qty: 0,
+  discount_percent: 0,
+  discount_amount: 0,
+  taxable_amount: 0,
+  sgst_amount: 0,
+  cgst_amount: 0,
+  igst_amount: 0,
+  total_amount: 0,
+  net_weight_kg: 0,
+  gross_weight_kg: 0,
+});
 
 // A sale contract's Contract Rate includes GST. Its "Rate" (shown next to it on the contract screen)
 // is the rate without GST: Contract Rate / (1 + GST%), 2 decimals. The invoice Rate is that one,
@@ -294,6 +313,11 @@ export default function SaleInvoice() {
   const goCustomer = () => goTo(customerSelectRef, setCustomerOpen);
   const goBroker = () => goTo(brokerSelectRef, setBrokerOpen);
   const goLrNo = () => goTo(lrNoRef);
+  // E-Invoice Date -> the items: Direct opens the Item list of row 1, With Flow lands on its Qty
+  const goFirstItem = () => {
+    if (isDirect) goItem();
+    else focusItemField(0, "qty");
+  };
   const goItem = () =>
     setTimeout(() => {
       itemSelectRefs.current[0]?.focus();
@@ -771,6 +795,7 @@ export default function SaleInvoice() {
     const updated = [...items];
     updated[rowIndex] = {
       ...items[rowIndex],
+      qty: items[rowIndex].qty ?? 1,
       sale_contract_id: undefined,
       sale_contract_uuid: undefined,
       sale_contract_item_id: undefined,
@@ -789,6 +814,18 @@ export default function SaleInvoice() {
     handleItemFieldChange(rowIndex);
   };
 
+  // Direct: once the last row has its item and rate, the next (blank) item row opens by itself.
+  // If the user never picks an item for it, it is left out when the invoice is saved.
+  const addBlankItemRow = (rowIdx) => {
+    if (!isDirect) return;
+    const items = form.getFieldValue("items") || [];
+    if (rowIdx !== items.length - 1 || !items[rowIdx]?.item_name) return;
+    form.setFieldsValue({ items: [...items, blankItemRow()] });
+  };
+  // A row after the first one with no item is that waiting blank row: it needs nothing and is not saved
+  const rowNeeded = (getFieldValue, rowIdx) =>
+    !(isDirect && rowIdx > 0 && !getFieldValue(["items", rowIdx, "item_name"]));
+
   // A contract rate picked from a row's Rate list
   const pickContractRate = (rowIdx, ci) => {
     const items = [...(form.getFieldValue("items") || [])];
@@ -796,6 +833,7 @@ export default function SaleInvoice() {
     items[rowIdx] = { ...items[rowIdx], rate: contractTaxableRate(ci) };
     form.setFieldsValue({ items });
     handleItemFieldChange(rowIdx);
+    addBlankItemRow(rowIdx);
     setOpenRateIdx(null);
     focusItemField(rowIdx, "discount_percent");
   };
@@ -1182,8 +1220,9 @@ export default function SaleInvoice() {
       totalNetWtTon += (q * netKg) / 1000;
     });
 
-    const roundOff = Number(form.getFieldValue("round_off_amount") || 0);
-    const grandTotal = Number((totalAmt + roundOff).toFixed(2));
+    // Grand Total is the Total rounded to a whole rupee (.50 and above up, below .50 down);
+    // Round up shows how much that added (+) or took off (-)
+    const { grandTotal, roundOff } = roundInvoiceTotal(totalAmt);
 
     form.setFieldsValue({
       total_qty: Number(totalQty.toFixed(3)),
@@ -1196,6 +1235,7 @@ export default function SaleInvoice() {
       total_amount: Number(totalAmt.toFixed(2)),
       total_gross_weight_ton: Number(totalGrossWtTon.toFixed(3)),
       total_net_weight_ton: Number(totalNetWtTon.toFixed(3)),
+      round_off_amount: roundOff,
       grand_total: grandTotal,
     });
   };
@@ -1402,6 +1442,9 @@ export default function SaleInvoice() {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
+
+      // Direct: the blank row that waits at the end is not part of the invoice
+      if (isDirect) values.items = (values.items || []).filter((it) => it?.item_name);
 
       if (!values.items || values.items.length === 0) {
         message.warning("Please add at least one item");
@@ -2538,12 +2581,22 @@ export default function SaleInvoice() {
                     </span>
                   }
                   name="ewaybill_no"
+                  normalize={digitsOnly(12)}
+                  rules={[
+                    { pattern: /^\d{12}$/, message: "E-waybill No must be 12 digits" },
+                  ]}
                 >
                   <Input
                     ref={ewaybillNoRef}
                     placeholder="Enter E-waybill No"
                     className="font-semibold"
+                    maxLength={12}
+                    inputMode="numeric"
                     style={{ height: "38px", fontSize: "13px" }}
+                    onChange={(e) => {
+                      // the 12th digit is typed: on to E-waybill Date
+                      if (e.target.value.replace(/\D/g, "").length >= 12) goTo(ewaybillDateRef);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -2591,12 +2644,22 @@ export default function SaleInvoice() {
                     </span>
                   }
                   name="einvoice_no"
+                  normalize={digitsOnly(15)}
+                  rules={[
+                    { pattern: /^\d{15}$/, message: "E-Invoice No must be 15 digits" },
+                  ]}
                 >
                   <Input
                     ref={einvoiceNoRef}
                     placeholder="Enter E-Invoice No"
                     className="font-semibold"
+                    maxLength={15}
+                    inputMode="numeric"
                     style={{ height: "38px", fontSize: "13px" }}
+                    onChange={(e) => {
+                      // the 15th digit is typed: on to E-Invoice Date
+                      if (e.target.value.replace(/\D/g, "").length >= 15) goTo(einvoiceDateRef);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
@@ -2623,13 +2686,11 @@ export default function SaleInvoice() {
                     disabledDate={(current) =>
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
-                    onTabComplete={() => {
-                      setTimeout(() => paymentDueDateRef.current?.focus(), 50);
-                    }}
+                    onTabComplete={() => setTimeout(goFirstItem, 50)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        paymentDueDateRef.current?.focus();
+                        goFirstItem();
                       }
                     }}
                   />
@@ -2745,7 +2806,12 @@ export default function SaleInvoice() {
                           <Form.Item
                             name={[field.name, "item_name"]}
                             style={{ marginBottom: 0 }}
-                            rules={[{ required: true, message: "Select Item" }]}
+                            rules={[
+                              ({ getFieldValue }) => ({
+                                required: rowNeeded(getFieldValue, field.name),
+                                message: "Select Item",
+                              }),
+                            ]}
                           >
                             <Select
                               ref={(el) =>
@@ -2774,6 +2840,17 @@ export default function SaleInvoice() {
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
+                                  // Direct: Enter on the waiting blank row (list closed, nothing picked) leaves the items
+                                  const row = form.getFieldValue(["items", field.name]);
+                                  if (
+                                    isDirect &&
+                                    field.name > 0 &&
+                                    itemOpenIdx !== field.name &&
+                                    !row?.item_name
+                                  ) {
+                                    goDispatchFrom();
+                                    return;
+                                  }
                                   focusItemField(field.name, "qty");
                                 }
                               }}
@@ -2892,7 +2969,12 @@ export default function SaleInvoice() {
                           <Form.Item
                             name={[field.name, "qty"]}
                             style={{ marginBottom: 0 }}
-                            rules={[{ required: true, message: "Required" }]}
+                            rules={[
+                              ({ getFieldValue }) => ({
+                                required: rowNeeded(getFieldValue, field.name),
+                                message: "Required",
+                              }),
+                            ]}
                           >
                             <InputNumber
                               ref={(el) =>
@@ -2989,7 +3071,12 @@ export default function SaleInvoice() {
                                 <Form.Item
                                   name={[field.name, "rate"]}
                                   style={{ marginBottom: 0 }}
-                                  rules={[{ required: true, message: "Rate" }]}
+                                  rules={[
+                                    ({ getFieldValue }) => ({
+                                      required: rowNeeded(getFieldValue, field.name),
+                                      message: "Rate",
+                                    }),
+                                  ]}
                                 >
                                   {contractRates.length ? (
                                     <Select
@@ -3048,9 +3135,7 @@ export default function SaleInvoice() {
                                         <Option
                                           key={ci.sale_contract_item_id}
                                           value={contractTaxableRate(ci)}
-                                          label={`₹${Number(ci.rate || 0).toFixed(2)} (₹${contractTaxableRate(
-                                            ci,
-                                          ).toFixed(2)})${ci.souda_no ? ` (${ci.souda_no})` : ""}`}
+                                          label={`₹${contractTaxableRate(ci).toFixed(2)}`}
                                           data={ci}
                                           className="contract-rate-row"
                                         >
@@ -3104,6 +3189,13 @@ export default function SaleInvoice() {
                                       onKeyDown={(e) => {
                                         if (e.key === "Enter") {
                                           e.preventDefault();
+                                          if (
+                                            Number(
+                                              form.getFieldValue(["items", field.name, "rate"]),
+                                            ) > 0
+                                          ) {
+                                            addBlankItemRow(field.name);
+                                          }
                                           focusItemField(
                                             field.name,
                                             "discount_percent"
@@ -3166,7 +3258,13 @@ export default function SaleInvoice() {
                                   const allItems =
                                     form.getFieldValue("items") || [];
                                   if (field.name < allItems.length - 1) {
-                                    focusItemField(field.name + 1, "qty");
+                                    // Direct: the blank row that opened after the rate starts at its Item list
+                                    if (isDirect && !allItems[field.name + 1]?.item_name) {
+                                      focusItemField(field.name + 1, "item_name");
+                                      setItemOpenIdx(field.name + 1);
+                                    } else {
+                                      focusItemField(field.name + 1, "qty");
+                                    }
                                   } else if (isDirect) {
                                     goDispatchFrom();
                                   } else {
@@ -3305,6 +3403,19 @@ export default function SaleInvoice() {
                                 />
                               }
                               onClick={() => {
+                                if (isDirect) {
+                                  // a blank row is already waiting at the end: go to it instead of adding another
+                                  const rows = form.getFieldValue("items") || [];
+                                  const waiting = rows.length > 1 && !rows[rows.length - 1]?.item_name;
+                                  if (!waiting) add(blankItemRow());
+                                  // the row starts at its Item list
+                                  const target = waiting ? rows.length - 1 : fields.length;
+                                  setTimeout(() => {
+                                    focusItemField(target, "item_name");
+                                    setItemOpenIdx(target);
+                                  }, 60);
+                                  return;
+                                }
                                 add({
                                   actual_qty: 0,
                                   qty: 1,
@@ -3320,13 +3431,6 @@ export default function SaleInvoice() {
                                   net_weight_kg: 0,
                                   gross_weight_kg: 0,
                                 });
-                                // Direct: the new row starts at its Item Name
-                                if (isDirect) {
-                                  setTimeout(
-                                    () => focusItemField(fields.length, "item_name"),
-                                    60,
-                                  );
-                                }
                               }}
                             />
                           </Tooltip>
@@ -3786,10 +3890,10 @@ export default function SaleInvoice() {
                 >
                   <InputNumber
                     ref={roundOffRef}
-                    className="w-full font-semibold border-amber-300!"
-                    onChange={() => recalculateAllTotals()}
+                    readOnly
+                    controls={false}
+                    className="w-full bg-gray-50! font-semibold border-amber-300!"
                     precision={2}
-                    step={0.01}
                     placeholder="0.00"
                     style={{ height: "38px", fontSize: "13px" }}
                     onFocus={(e) => setTimeout(() => e.target.select(), 0)}
