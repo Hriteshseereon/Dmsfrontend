@@ -164,6 +164,11 @@ export default function StockReport() {
   const [loadingLoss, setLoadingLoss] = useState(false);
   const lossRows = lossData?.rows || [];
 
+  // The Summary Stock Statement always starts on the first day of the financial year (01-04-2026 for FY 2026-2027);
+  // only its To Date can be changed (today to begin with)
+  const summaryFrom = fyStartOf(selectedFY);
+  const summaryFromKey = summaryFrom.format("YYYY-MM-DD");
+
   // Another financial year chosen: the From Date goes to that year's first day
   const selectedFYKey = selectedFY || "";
   useEffect(() => {
@@ -250,9 +255,14 @@ export default function StockReport() {
 
   /* ---------------- FETCH SUMMARY STOCK STATEMENT (TAB 2) ---------------- */
   const fetchSummaryStatement = async () => {
-    // Receipt and Issued are the totals upto this date (there is no From Date here)
+    // Receipt and Issued are from the first day of the financial year to the To Date; OB is what was left before it
     if (!toDate) {
-      message.warning("Please select the Upto Date");
+      message.warning("Please select the To Date");
+      return;
+    }
+    if (toDate.isBefore(summaryFrom, "day")) {
+      message.warning(`To Date cannot be before the From Date (${summaryFrom.format("DD-MM-YYYY")})`);
+      setSummaryData(null);
       return;
     }
 
@@ -260,6 +270,7 @@ export default function StockReport() {
     try {
       const params = {
         ...buildCommonParams(),
+        from_date: summaryFromKey,
         to_date: toDate.format("YYYY-MM-DD"),
       };
 
@@ -322,7 +333,7 @@ export default function StockReport() {
     if (plants.length === 0 || isStockTab) return;
     if (activeTab === "loss") fetchTransitLoss();
     else fetchSummaryStatement();
-  }, [fromKey, toKey]);
+  }, [fromKey, toKey, summaryFromKey]);
 
   // Letters A, B, C ... for the groups and one running serial number (1, 2, 3 ...) over all items
   const reportGroups = useMemo(() => {
@@ -469,6 +480,7 @@ export default function StockReport() {
         "SL. NO.": grp.letter,
         "ITEM NAME / FLAVOUR": grp.group_name,
         UNIT: "",
+        "OB QTY": "",
         "RECEIPT QTY": "",
         "ISSUED QTY": "",
         "BALANCE QTY.": "",
@@ -482,6 +494,7 @@ export default function StockReport() {
           "SL. NO.": it.display_sl,
           "ITEM NAME / FLAVOUR": it.item_name,
           UNIT: it.unit,
+          "OB QTY": Number(it.ob_qty || 0),
           "RECEIPT QTY": Number(it.receipt_qty || 0),
           "ISSUED QTY": Number(it.issued_qty || 0),
           "BALANCE QTY.": Number(it.balance_qty || 0),
@@ -496,6 +509,7 @@ export default function StockReport() {
           "SL. NO.": "",
           "ITEM NAME / FLAVOUR": `SUBTOTAL (${grp.group_name})`,
           UNIT: "",
+          "OB QTY": Number(grp.subtotal.ob_qty || 0),
           "RECEIPT QTY": Number(grp.subtotal.receipt_qty || 0),
           "ISSUED QTY": Number(grp.subtotal.issued_qty || 0),
           "BALANCE QTY.": Number(grp.subtotal.balance_qty || 0),
@@ -511,6 +525,7 @@ export default function StockReport() {
         "SL. NO.": "TOTAL",
         "ITEM NAME / FLAVOUR": "GRAND TOTAL",
         UNIT: "",
+        "OB QTY": Number(summaryData.grand_total.ob_qty || 0),
         "RECEIPT QTY": Number(summaryData.grand_total.receipt_qty || 0),
         "ISSUED QTY": Number(summaryData.grand_total.issued_qty || 0),
         "BALANCE QTY.": Number(summaryData.grand_total.balance_qty || 0),
@@ -522,7 +537,7 @@ export default function StockReport() {
 
     exportToExcel(
       rows,
-      `Summary_Stock_Statement_upto_${toDate.format("DD_MM_YYYY")}`,
+      `Summary_Stock_Statement_${summaryFrom.format("DD_MM_YYYY")}_to_${toDate.format("DD_MM_YYYY")}`,
       "SummaryStock"
     );
   };
@@ -697,34 +712,40 @@ export default function StockReport() {
             </Col>
           ) : (
             <>
-              {/* The Summary Stock Statement shows the totals received / issued upto a date, so no From Date */}
-              {activeTab !== "summary" && (
-                <Col xs={24} sm={12} md={3}>
-                  <div>
-                    <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
-                      <CalendarOutlined className="text-amber-600" />
-                      FROM DATE
-                    </label>
-                    <AppDatePicker
-                      className="w-full font-semibold"
-                      style={{ height: "38px", fontSize: "13px" }}
-                      value={fromDate}
-                      onChange={(d) => setFromDate(d || fyStartOf(selectedFY))}
-                      allowClear={false}
-                    />
-                  </div>
-                </Col>
-              )}
-              <Col xs={24} sm={12} md={activeTab === "summary" ? 5 : 3}>
+              {/* The Summary Stock Statement always starts on the first day of the financial year (locked);
+                  Transit Loss has a From Date that can be changed */}
+              <Col xs={24} sm={12} md={3}>
                 <div>
                   <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
                     <CalendarOutlined className="text-amber-600" />
-                    {activeTab === "summary" ? "UPTO DATE" : "TO DATE"}
+                    FROM DATE
+                  </label>
+                  <AppDatePicker
+                    className="w-full font-semibold"
+                    style={{ height: "38px", fontSize: "13px" }}
+                    value={activeTab === "summary" ? summaryFrom : fromDate}
+                    disabled={activeTab === "summary"}
+                    onChange={(d) => setFromDate(d || fyStartOf(selectedFY))}
+                    allowClear={false}
+                  />
+                </div>
+              </Col>
+              <Col xs={24} sm={12} md={3}>
+                <div>
+                  <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
+                    <CalendarOutlined className="text-amber-600" />
+                    TO DATE
                   </label>
                   <AppDatePicker
                     className="w-full font-semibold"
                     style={{ height: "38px", fontSize: "13px" }}
                     value={toDate}
+                    // Summary: the To Date cannot be before the From Date (the financial year's first day)
+                    disabledDate={
+                      activeTab === "summary"
+                        ? (current) => !!current && current.isBefore(summaryFrom, "day")
+                        : undefined
+                    }
                     onChange={(d) => setToDate(d || dayjs())}
                     allowClear={false}
                   />
@@ -1214,7 +1235,8 @@ export default function StockReport() {
                   <div className="text-gray-600 font-medium">
                     No stock received or issued found for{" "}
                     <strong className="text-amber-800">{supplierLabel}</strong>{" "}
-                    upto {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
+                    between {summaryFrom.format("DD-MM-YYYY")} and{" "}
+                    {toDate ? toDate.format("DD-MM-YYYY") : "-"}.
                   </div>
                 }
               />
@@ -1278,9 +1300,12 @@ export default function StockReport() {
                   textTransform: "uppercase",
                 }}
               >
-                SUMMARY STOCK STATEMENT - TOTAL RECEIPT &amp; ISSUED UPTO :{" "}
+                SUMMARY STOCK STATEMENT FOR THE PERIOD FROM :{" "}
                 <span className="font-mono font-extrabold text-amber-950">
-                  {summaryData.period || `DT ${toDate ? toDate.format("DD/MM/YYYY") : "-"}`}
+                  {summaryData.period ||
+                    `DT ${summaryFrom.format("DD/MM/YYYY")} TO DT ${
+                      toDate ? toDate.format("DD/MM/YYYY") : "-"
+                    }`}
                 </span>
               </div>
 
@@ -1312,6 +1337,9 @@ export default function StockReport() {
                       </th>
                       <th style={{ border: "1px solid #CA8A04", padding: "7px 6px", width: "75px" }}>
                         UNIT
+                      </th>
+                      <th style={{ border: "1px solid #CA8A04", padding: "7px 8px", width: "95px", textAlign: "right" }}>
+                        OB QTY
                       </th>
                       <th style={{ border: "1px solid #CA8A04", padding: "7px 8px", width: "100px", textAlign: "right" }}>
                         RECEIPT QTY
@@ -1349,7 +1377,7 @@ export default function StockReport() {
                             {grp.letter}
                           </td>
                           <td
-                            colSpan={8}
+                            colSpan={9}
                             style={{
                               border: "1px solid #86EFAC",
                               padding: "6px 12px",
@@ -1399,6 +1427,16 @@ export default function StockReport() {
                               }}
                             >
                               {it.unit}
+                            </td>
+                            <td
+                              style={{
+                                border: "1px solid #E5E7EB",
+                                padding: "6px 8px",
+                                textAlign: "right",
+                                color: "#4B5563",
+                              }}
+                            >
+                              {formatNum(it.ob_qty, 3)}
                             </td>
                             <td
                               style={{
@@ -1498,6 +1536,15 @@ export default function StockReport() {
                                 textAlign: "right",
                               }}
                             >
+                              {formatNum(grp.subtotal.ob_qty, 3)}
+                            </td>
+                            <td
+                              style={{
+                                border: "1px solid #86EFAC",
+                                padding: "6px 8px",
+                                textAlign: "right",
+                              }}
+                            >
                               {formatNum(grp.subtotal.receipt_qty, 3)}
                             </td>
                             <td
@@ -1575,6 +1622,16 @@ export default function StockReport() {
                           }}
                         >
                           TOTAL
+                        </td>
+                        <td
+                          style={{
+                            border: "1.5px solid #F87171",
+                            padding: "8px",
+                            textAlign: "right",
+                            fontWeight: 900,
+                          }}
+                        >
+                          {formatNum(summaryData.grand_total.ob_qty, 3)}
                         </td>
                         <td
                           style={{
