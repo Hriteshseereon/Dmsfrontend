@@ -45,6 +45,7 @@ import {
   getSaleInvoicePlants,
   getSaleInvoiceBrokers,
   getSaleInvoiceIntransitVehicles,
+  getPhysicalStockAvailability,
   getSaleInvoiceCustomerContractItems,
   createSaleInvoice,
   getSaleInvoices,
@@ -171,6 +172,54 @@ const blankItemRow = () => ({
   gross_weight_kg: 0,
 });
 
+/* ---------------- STOCK CHECK (Physical Stock of the Stock Status report) ---------------- */
+// Stock of one invoice item: the Physical Stock row of its product and unit, else of its product, else of its name
+const stockForItem = (stockItems, it) => {
+  const pid = it.product_id ? String(it.product_id) : "";
+  const name = String(it.item_name || "").trim().toLowerCase();
+  const unit = String(it.unit || "").trim().toUpperCase();
+  const sameUnit = (r) => String(r.unit || "").trim().toUpperCase() === unit;
+  const sameProduct = (r) => !!pid && String(r.product_id || "") === pid;
+  const sameName = (r) => !!name && String(r.item_name || "").trim().toLowerCase() === name;
+  const rows =
+    [
+      stockItems.filter((r) => sameProduct(r) && sameUnit(r)),
+      stockItems.filter(sameProduct),
+      stockItems.filter((r) => sameName(r) && sameUnit(r)),
+      stockItems.filter(sameName),
+    ].find((pool) => pool.length) || [];
+  return rows.reduce((sum, r) => sum + Number(r.available_qty || 0), 0);
+};
+
+// Items whose qty on the invoice (all rows of the same item and unit together) is more than the Physical Stock.
+// Each one has the rows it is on (`rows`), the qty asked for (`qty`) and what is in stock (`available`, never below 0).
+const stockShortages = (stockItems, rows) => {
+  const groups = new Map();
+  (rows || []).forEach((it, idx) => {
+    const qty = Number(it?.qty || 0);
+    if (!it?.item_name || !(qty > 0)) return;
+    const unit = String(it.unit || "").trim().toUpperCase();
+    const key = `${it.product_id ? String(it.product_id) : String(it.item_name).trim().toLowerCase()}|${unit}`;
+    const g = groups.get(key) || {
+      item_name: it.item_name,
+      product_id: it.product_id,
+      unit: it.unit || "",
+      qty: 0,
+      rows: [],
+    };
+    g.qty += qty;
+    g.rows.push(idx);
+    groups.set(key, g);
+  });
+  const short = [];
+  groups.forEach((g) => {
+    const available = Math.max(0, stockForItem(stockItems, g));
+    if (Number(g.qty.toFixed(3)) > Number(available.toFixed(3))) short.push({ ...g, available });
+  });
+  return short;
+};
+const fmtStockQty = (n) => String(Number(Number(n || 0).toFixed(3)));
+
 // A sale contract's Contract Rate includes GST. Its "Rate" (shown next to it on the contract screen)
 // is the rate without GST: Contract Rate / (1 + GST%), 2 decimals. The invoice Rate is that one,
 // so Taxable Amt = Qty x Rate and the GST is added on top (Total = Qty x Contract Rate).
@@ -262,6 +311,8 @@ export default function SaleInvoice() {
   const lrNoRef = useRef(null);
   // Direct form: the LR No filled in from the plant's supplier (so it is only replaced while untouched)
   const autoLrNoRef = useRef("");
+  // Direct form (new invoice): the Physical Stock the item Qty is checked against. `loaded` is false until it is read.
+  const stockRef = useRef({ loaded: false, items: [] });
 
   // Direct form keyboard flow: the next field takes the cursor and, if it is a list, opens it
   const [plantOpen, setPlantOpen] = useState(false);
@@ -472,69 +523,13 @@ export default function SaleInvoice() {
       const list = extractArray(res);
       const validList = Array.isArray(list) ? list.filter(Boolean) : [];
 
-      const hasDirect = validList.some(
-        (p) =>
-          String(p.id).toLowerCase() === "direct" ||
-          String(p.name).toLowerCase() === "direct" ||
-          p.is_direct === true
-      );
-
-      let formattedPlants = [];
-      if (hasDirect) {
-        const directItem = validList.find(
-          (p) =>
-            String(p.id).toLowerCase() === "direct" ||
-            String(p.name).toLowerCase() === "direct" ||
-            p.is_direct === true
-        );
-        const otherItems = validList.filter(
-          (p) =>
-            p !== directItem &&
-            String(p.id).toLowerCase() !== "direct" &&
-            String(p.name).toLowerCase() !== "direct"
-        );
-        formattedPlants = [
-          {
-            id: directItem.id || "direct",
-            name: directItem.name || "Direct",
-            code: directItem.code || "INV",
-            short_name: directItem.short_name || "Direct",
-            is_direct: true,
-            type: "DIRECT",
-            ...directItem,
-          },
-          ...otherItems,
-        ];
-      } else {
-        formattedPlants = [
-          {
-            id: "direct",
-            name: "Direct",
-            code: "INV",
-            short_name: "Direct",
-            is_direct: true,
-            type: "DIRECT",
-          },
-          ...validList,
-        ];
-      }
-
-      setPlants(formattedPlants);
-      return formattedPlants;
+      // Only the plants / depos the API gives: no fixed "Direct" entry is added
+      setPlants(validList);
+      return validList;
     } catch (err) {
       console.error("Error loading plants:", err);
-      const defaultList = [
-        {
-          id: "direct",
-          name: "Direct",
-          code: "INV",
-          short_name: "Direct",
-          is_direct: true,
-          type: "DIRECT",
-        },
-      ];
-      setPlants(defaultList);
-      return defaultList;
+      setPlants([]);
+      return [];
     }
   };
 
@@ -577,6 +572,30 @@ export default function SaleInvoice() {
     if (prodRes.status === "fulfilled") setProductList(asList(prodRes.value));
   };
 
+  // Direct form: reads the Physical Stock (all locations) that the item Qty is checked against.
+  // It throws when the stock cannot be read.
+  const loadPhysicalStock = async () => {
+    const res = await getPhysicalStockAvailability();
+    stockRef.current = { loaded: true, items: Array.isArray(res?.items) ? res.items : [] };
+  };
+  // Direct form, new invoice: why the Qty of this row is more than the stock ("" when it is fine or the stock is not read)
+  const rowStockError = (getFieldValue, rowIdx) => {
+    if (!isDirect || editingId || !stockRef.current.loaded) return "";
+    const short = stockShortages(stockRef.current.items, getFieldValue("items")).find((s) =>
+      s.rows.includes(rowIdx),
+    );
+    if (!short) return "";
+    return short.available > 0 ? `Stock: ${fmtStockQty(short.available)}` : "No stock";
+  };
+  // Direct, new invoice: the stock error shows (or goes) under the Qty of the rows as soon as an item or a Qty changes.
+  // (Changing a row sets the whole items list again, which drops a result of the Qty rule that is still on its way,
+  // so the Qty fields are checked here once the row has been worked out.)
+  const checkStockQty = () => {
+    if (!isDirect || editingId || !stockRef.current.loaded) return;
+    const names = (form.getFieldValue("items") || []).map((_, i) => ["items", i, "qty"]);
+    form.validateFields(names).catch(() => {});
+  };
+
   const fetchInvoices = async () => {
     setLoading(true);
     try {
@@ -610,11 +629,7 @@ export default function SaleInvoice() {
         String(item.id || item.plant_id || item.pk) === String(plantVal)
     );
 
-    const isDirectPlant =
-      String(plantVal).toLowerCase() === "direct" ||
-      String(p?.name).toLowerCase() === "direct" ||
-      p?.is_direct === true;
-    const plantName = isDirectPlant ? "Direct" : p?.name || p?.plant_name || "Depo";
+    const plantName = p?.name || p?.plant_name || "Depo";
     const plantId = p?.id || plantVal;
 
     // Direct invoice form: the plant only decides the LR No series, so nothing else is cleared
@@ -622,13 +637,6 @@ export default function SaleInvoice() {
       form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
       applyPlantLrNo(p);
       goTransport();
-      return;
-    }
-
-    // With Flow, Direct plant: the plant does not decide the vehicle or the customer, so nothing else is cleared
-    if (isDirectPlant) {
-      form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
-      setTimeout(() => vehicleSelectRef.current?.focus(), 60);
       return;
     }
 
@@ -677,8 +685,7 @@ export default function SaleInvoice() {
 
     try {
       const vehRes = await getSaleInvoiceIntransitVehicles({
-        plant_name: isDirectPlant ? "Direct" : plantName,
-        is_direct: isDirectPlant,
+        plant_name: plantName,
       });
       const vList = extractArray(vehRes);
       setIntransitVehicles(vList);
@@ -812,6 +819,7 @@ export default function SaleInvoice() {
     // The customer's sale contracts of this item are offered in the Rate list; the picked contract gives the Rate
     form.setFieldsValue({ items: updated });
     handleItemFieldChange(rowIndex);
+    checkStockQty();
   };
 
   // Direct: once the last row has its item and rate, the next (blank) item row opens by itself.
@@ -1255,21 +1263,18 @@ export default function SaleInvoice() {
     setAvailableBrokers([]);
     setContractItems([]);
 
-    const plantList = await loadPlants();
+    // Direct form: the stock the item Qty is checked against (read again when the invoice is saved)
+    stockRef.current = { loaded: false, items: [] };
+    if (mode === "direct") {
+      loadPhysicalStock().catch((err) => console.error("Error reading the physical stock:", err));
+    }
+
+    await loadPlants();
     loadMasterDropdowns();
 
-    const directPlant =
-      plantList.find(
-        (p) =>
-          String(p.id).toLowerCase() === "direct" ||
-          String(p.name).toLowerCase() === "direct" ||
-          p.is_direct === true
-      ) || { id: "direct", name: "Direct", is_direct: true };
-
+    // The plant is picked by the user from the plants the API gives
     form.setFieldsValue({
       invoice_date: dayjs(),
-      plant_id: directPlant.id || "direct",
-      plant_name: directPlant.name || "Direct",
       dispatch_from: "Haldia",
       items: [
         {
@@ -1292,18 +1297,15 @@ export default function SaleInvoice() {
 
     if (mode === "direct") loadDispatchOptions("Haldia");
 
-    // With Flow: load the in-transit vehicles of the Direct plant by default.
+    // With Flow: every in-transit vehicle is listed until a plant is picked (then the list follows the plant).
     // (A Direct invoice picks its vehicle from the Vehicle Master instead.)
     if (mode !== "direct") {
       try {
-        const vehRes = await getSaleInvoiceIntransitVehicles({
-          is_direct: true,
-          plant_name: "Direct",
-        });
+        const vehRes = await getSaleInvoiceIntransitVehicles();
         const vList = extractArray(vehRes);
         setIntransitVehicles(vList);
       } catch (err) {
-        console.error("Error fetching direct intransit vehicles:", err);
+        console.error("Error fetching intransit vehicles:", err);
         setIntransitVehicles([]);
       }
     }
@@ -1319,6 +1321,8 @@ export default function SaleInvoice() {
   const handleEdit = async (record) => {
     form.resetFields();
     autoLrNoRef.current = "";
+    // The stock is checked when an invoice is made, not when it is edited
+    stockRef.current = { loaded: false, items: [] };
     setEditingId(record.id || record.sale_invoice_id);
     setFileList([]);
     setEditingDocUrl(record.einvoice_pdf || record.invoice_copy_url || null);
@@ -1441,6 +1445,18 @@ export default function SaleInvoice() {
   /* ---------------- FORM SUBMIT HANDLER ---------------- */
   const handleSubmit = async () => {
     try {
+      // Direct, new invoice: the item Qty is checked against the Physical Stock as it is now
+      if (isDirect && !editingId) {
+        setSubmitting(true);
+        try {
+          await loadPhysicalStock();
+        } catch (stockErr) {
+          console.error("Error reading the physical stock:", stockErr);
+          message.error("Could not check the item stock. Please try again.");
+          return;
+        }
+      }
+
       const values = await form.validateFields();
 
       // Direct: the blank row that waits at the end is not part of the invoice
@@ -1464,8 +1480,7 @@ export default function SaleInvoice() {
         plant_id: values.plant_id,
         plant_name:
           plants.find((p) => String(p.id) === String(values.plant_id))?.name ||
-          values.plant_name ||
-          "Direct",
+          values.plant_name,
         broker_id: values.broker_id,
         broker_name:
           availableBrokers.find((b) => String(b.id) === String(values.broker_id))
@@ -1559,11 +1574,28 @@ export default function SaleInvoice() {
       fetchInvoices();
     } catch (err) {
       console.error("Error saving sale invoice:", err);
-      message.error(
-        err?.response?.data?.message ||
-          err?.message ||
-          "Failed to save sale invoice"
-      );
+      // A form error (err.errorFields) because an item is more than the stock: say which items and how much
+      const short =
+        isDirect && !editingId && err?.errorFields && stockRef.current.loaded
+          ? stockShortages(stockRef.current.items, form.getFieldValue("items"))
+          : [];
+      if (short.length) {
+        message.error(
+          `Stock is not available - ${short
+            .map(
+              (s) =>
+                `${s.item_name}: invoice qty ${fmtStockQty(s.qty)} ${s.unit}, stock ${fmtStockQty(s.available)} ${s.unit}`,
+            )
+            .join("; ")}`,
+          6,
+        );
+      } else {
+        message.error(
+          err?.response?.data?.message ||
+            err?.message ||
+            "Failed to save sale invoice"
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -1690,15 +1722,8 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Customer Name</span>,
       dataIndex: "customer_name",
-      render: (val, r) => (
-        <div>
-          <span className="font-semibold text-amber-900">{val || "-"}</span>
-          {r.customer_gst && (
-            <div className="text-[11px] text-gray-500 font-mono">
-              GST: {r.customer_gst}
-            </div>
-          )}
-        </div>
+      render: (val) => (
+        <span className="font-semibold text-amber-900">{val || "-"}</span>
       ),
       width: 180,
     },
@@ -1717,8 +1742,13 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "broker_name",
-      render: (val) => val || "-",
-      width: 130,
+      // the whole name, on as many lines as it needs
+      render: (val) => (
+        <span title={val || undefined} style={{ whiteSpace: "normal", wordBreak: "break-word" }}>
+          {val || "-"}
+        </span>
+      ),
+      width: 200,
     },
     {
       title: <span className="text-amber-700 font-semibold">Vehicle No</span>,
@@ -2124,10 +2154,7 @@ export default function SaleInvoice() {
                       const pId =
                         p.id || p.plant_id || p.vendor_id || p.pk || idx;
                       const pName =
-                        p.name ||
-                        p.plant_name ||
-                        p.short_name ||
-                        (p.is_direct ? "Direct" : `Plant #${pId}`);
+                        p.name || p.plant_name || p.short_name || `Plant #${pId}`;
                       return (
                         <Option key={pId} value={pId}>
                           {pName}
@@ -2407,10 +2434,6 @@ export default function SaleInvoice() {
                       }
                     }}
                     onChange={(val) => {
-                      if (val === "direct") {
-                        form.setFieldsValue({ broker_name: "Direct" });
-                        return;
-                      }
                       const bList =
                         availableBrokers.length > 0
                           ? availableBrokers
@@ -2430,9 +2453,6 @@ export default function SaleInvoice() {
                       }
                     }}
                   >
-                    <Option key="direct" value="direct">
-                      Direct
-                    </Option>
                     {(availableBrokers.length > 0
                       ? availableBrokers
                       : brokers
@@ -2974,6 +2994,13 @@ export default function SaleInvoice() {
                                 required: rowNeeded(getFieldValue, field.name),
                                 message: "Required",
                               }),
+                              // Direct, new invoice: more than the Physical Stock is refused
+                              ({ getFieldValue }) => ({
+                                validator: () => {
+                                  const msg = rowStockError(getFieldValue, field.name);
+                                  return msg ? Promise.reject(new Error(msg)) : Promise.resolve();
+                                },
+                              }),
                             ]}
                           >
                             <InputNumber
@@ -2988,7 +3015,10 @@ export default function SaleInvoice() {
                               onFocus={(e) =>
                                 setTimeout(() => e.target.select(), 0)
                               }
-                              onChange={() => handleItemFieldChange(field.name)}
+                              onChange={() => {
+                                handleItemFieldChange(field.name);
+                                checkStockQty();
+                              }}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
