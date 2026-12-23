@@ -430,6 +430,17 @@ export const getSaleInvoiceBrokers = async () => {
   ], { organisation: currentOrgId });
 };
 
+// Physical Stock of the Stock Status report, item by item (all locations together), for the stock check of
+// the Sale Invoice form. Unlike the helpers around it this one throws when the stock cannot be read, so a
+// failed call is never taken for "no stock".
+export const getPhysicalStockAvailability = async (params = {}) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/sales/invoices/physical-stock-availability/", {
+    params: { organisation: currentOrgId, ...params },
+  });
+  return res.data;
+};
+
 export const getSaleInvoiceIntransitVehicles = async (params = {}) => {
   const { currentOrgId } = useSessionStore.getState();
   const queryParams = typeof params === "object" ? params : { customer_id: params };
