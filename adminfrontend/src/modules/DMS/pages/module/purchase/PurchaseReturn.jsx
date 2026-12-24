@@ -62,8 +62,8 @@ const { TextArea } = Input;
 const CLAIM_REASONS = ["None", "Shortage", "Leakage", "Damage", "Others"];
 
 const RECEIVED_AT_OPTIONS = [
-  { label: "Direct (Plant / Place)", value: "direct" },
-  { label: "Depot", value: "depo" },
+  { label: "Direct Transit Sale", value: "direct" },
+  { label: "Depot (Branch)", value: "depo" },
   // { label: "Both (Split Direct & Depot)", value: "both" },
 ];
 
@@ -1664,12 +1664,16 @@ export default function StockInTransit() {
       dataIndex: "to_be_received_at",
       render: (dest, record) => {
         if (dest === "depo")
-          return <Tag color="purple">Depot: {record.depo_name || "Depot"}</Tag>;
+          return (
+            <Tag color="purple">Depot (Branch): {record.depo_name || "Depot"}</Tag>
+          );
         if (dest === "both")
           return <Tag color="cyan">Both (Direct + Depot)</Tag>;
         if (dest === "direct")
           return (
-            <Tag color="gold">Direct ({record.received_place || "Plant"})</Tag>
+            <Tag color="gold">
+              Direct Transit Sale ({record.received_place || "Plant"})
+            </Tag>
           );
         return <span className="text-gray-400">-</span>;
       },
@@ -2851,7 +2855,13 @@ export default function StockInTransit() {
                   <div className="text-xs text-gray-500">Destination</div>
                   <div>
                     <Tag color="cyan">
-                      {viewInvoice.to_be_received_at || "Direct"}
+                      {RECEIVED_AT_OPTIONS.find(
+                        (o) =>
+                          o.value ===
+                          String(viewInvoice.to_be_received_at || "direct").toLowerCase(),
+                      )?.label ||
+                        viewInvoice.to_be_received_at ||
+                        "Direct Transit Sale"}
                     </Tag>
                   </div>
                 </Col>

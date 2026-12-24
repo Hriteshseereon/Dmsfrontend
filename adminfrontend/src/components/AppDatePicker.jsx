@@ -56,8 +56,11 @@ const AppDatePicker = forwardRef(
       const input = e.target;
       if (input.tagName !== "INPUT") return;
 
-      // Tab ka keyUp ignore karo — already handled in keyDown
-      if (e.key === "Tab") return; // ✅ NEW
+      // Only typing (a digit, Backspace, Delete) formats / completes the date. The keyUp of any other key
+      // (Tab - handled in keyDown, Enter, arrows, Shift ...) must not: the Enter pressed in the field before lands
+      // here once the focus has moved, and a date that is already filled would be taken as just typed and the
+      // cursor would jump on to the next field without stopping in this one.
+      if (!/^\d$/.test(e.key) && e.key !== "Backspace" && e.key !== "Delete") return;
 
       const formatted = formatDateInput(input.value);
       if (formatted !== input.value) {
