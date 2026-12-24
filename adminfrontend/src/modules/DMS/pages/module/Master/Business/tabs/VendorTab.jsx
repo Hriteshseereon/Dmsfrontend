@@ -314,6 +314,7 @@ export default function VendorTab() {
         city: p.city,
         pin: p.pin,
         faxNo: p.fax_no,
+        saleInvoiceSeries: p.sale_invoice_series || "",
         // stateIso is needed for city dropdown — derive it when mapping
         stateIso: p.state
           ? getStateIsoByName(
@@ -426,6 +427,8 @@ export default function VendorTab() {
         name: p.plantName,
         address: p.address,
         fax_no: p.faxNo,
+        // invoice numbers of this plant: <series>-0001, <series>-0002 ... (blank = old numbering)
+        sale_invoice_series: (p.saleInvoiceSeries || "").trim(),
         country: p.country,
         state: p.state,
         city: p.city,
@@ -535,6 +538,7 @@ export default function VendorTab() {
           district: "District",
           city: "City",
           pin: "Pin Code",
+          saleInvoiceSeries: "Sale Invoice Series",
         };
         return `Plant ${index + 1} → ${plantFieldLabels[field] || field}`;
       }
@@ -1714,6 +1718,30 @@ export default function VendorTab() {
                               disabled={viewMode}
                               placeholder="Enter Pin"
                               style={{ width: "100%" }}
+                            />
+                          </Form.Item>
+                        </Col>
+                        <Col span={6}>
+                          <Form.Item
+                            {...restField}
+                            name={[name, "saleInvoiceSeries"]}
+                            label="Sale Invoice Series"
+                            tooltip="Sale invoices of this plant are numbered from this series: AUM-HAL-H gives AUM-HAL-H-0001, AUM-HAL-H-0002 ... The same series can be given to more than one plant (they then share one running number). Left blank: the old numbering (AUM + first 3 letters of the plant name)."
+                            normalize={(v) =>
+                              (v || "").toUpperCase().replace(/\s+/g, "")
+                            }
+                            rules={[
+                              {
+                                pattern: /^[A-Za-z0-9][A-Za-z0-9/_-]*$/,
+                                message:
+                                  "Only letters, numbers, - / _ (e.g. AUM-HAL-H)",
+                              },
+                            ]}
+                          >
+                            <Input
+                              disabled={viewMode}
+                              maxLength={50}
+                              placeholder="e.g. AUM-HAL-H"
                             />
                           </Form.Item>
                         </Col>
