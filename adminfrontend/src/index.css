@@ -156,3 +156,40 @@
   color: #dc2626 !important;   /* Red */
   font-weight: 600;
 }
+
+
+/* Purchase In-Transit receive form (Stock Received On / Transit Days / To Be Received At /
+   Direct Receiving Place / Depot): bold, highlighted fields */
+.receive-hl .ant-picker,
+.receive-hl .ant-input,
+.receive-hl .ant-input-number,
+.receive-hl .ant-select .ant-select-selector {
+  background-color: #fffbeb !important;
+  border: 2px solid #f59e0b !important;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(245, 158, 11, 0.25);
+}
+
+.receive-hl input,
+.receive-hl .ant-select-selection-item {
+  font-weight: 700 !important;
+  color: #451a03 !important;
+}
+
+.receive-hl input:disabled {
+  -webkit-text-fill-color: #451a03 !important;
+}
+
+.receive-hl input::placeholder,
+.receive-hl .ant-select-selection-placeholder {
+  font-weight: 500;
+}
+
+/* the field the cursor is in gets a strong orange ring, so it is obvious while tabbing through */
+.receive-hl .ant-picker-focused,
+.receive-hl .ant-input:focus,
+.receive-hl .ant-input-focused,
+.receive-hl .ant-select-focused .ant-select-selector {
+  border-color: #ea580c !important;
+  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.3) !important;
+}

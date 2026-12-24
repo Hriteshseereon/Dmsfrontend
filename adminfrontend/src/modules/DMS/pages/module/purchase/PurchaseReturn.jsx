@@ -179,8 +179,10 @@ export default function StockInTransit() {
   const [submitting, setSubmitting] = useState(false);
   const [toReceiveAtValue, setToReceiveAtValue] = useState("direct");
 
-  // Keyboard flow of the receive form: Stock Received On -> To Be Received At (list opens) ->
-  // Depot / Branch (list opens, only for Depot) -> "Mark Invoice as Received" button
+  // Keyboard flow of the receive form: the cursor starts on Stock Received On as soon as the form
+  // opens -> To Be Received At (list opens) -> Depot / Branch (list opens, only for Depot) ->
+  // "Mark Invoice as Received" button
+  const receivedOnRef = useRef(null);
   const receivedAtSelectRef = useRef(null);
   const depoSelectRef = useRef(null);
   const markReceivedBtnRef = useRef(null);
@@ -2101,6 +2103,10 @@ export default function StockInTransit() {
           </div>
         }
         open={receiveModalOpen}
+        afterOpenChange={(opened) => {
+          // Receive / Edit clicked: the cursor waits in Stock Received On
+          if (opened) setTimeout(() => receivedOnRef.current?.focus(), 50);
+        }}
         onCancel={() => setReceiveModalOpen(false)}
         footer={[
           <Button
@@ -2256,8 +2262,9 @@ export default function StockInTransit() {
             <Row gutter={[12, 12]}>
               <Col span={5}>
                 <Form.Item
+                  className="receive-hl"
                   label={
-                    <span className="text-amber-900 font-bold">
+                    <span className="text-amber-950 font-extrabold text-[15px]">
                       Stock Received On
                     </span>
                   }
@@ -2267,7 +2274,8 @@ export default function StockInTransit() {
                   ]}
                 >
                   <AppDatePicker
-                    className="w-full border-amber-400!"
+                    ref={receivedOnRef}
+                    className="w-full"
                     disabledDate={(current) =>
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
@@ -2285,24 +2293,23 @@ export default function StockInTransit() {
 
               <Col span={3}>
                 <Form.Item
+                  className="receive-hl"
                   label={
-                    <span className="text-amber-900 font-bold">
+                    <span className="text-amber-950 font-extrabold text-[15px]">
                       Transit Days
                     </span>
                   }
                   name="transit_days"
                 >
-                  <InputNumber
-                    disabled
-                    className="w-full bg-blue-50! font-bold text-blue-900"
-                  />
+                  <InputNumber disabled className="w-full" />
                 </Form.Item>
               </Col>
 
               <Col span={5}>
                 <Form.Item
+                  className="receive-hl"
                   label={
-                    <span className="text-amber-900 font-bold">
+                    <span className="text-amber-950 font-extrabold text-[15px]">
                       To Be Received At
                     </span>
                   }
@@ -2319,7 +2326,7 @@ export default function StockInTransit() {
                     open={receivedAtOpen}
                     onDropdownVisibleChange={setReceivedAtOpen}
                     placeholder="Select Location"
-                    className="w-full font-semibold"
+                    className="w-full"
                     onChange={handleReceiveLocationTypeChange}
                     // onSelect (not onChange): it also fires when the already-selected option (Direct is the default) is picked again
                     onSelect={(value) => {
@@ -2350,18 +2357,16 @@ export default function StockInTransit() {
                 toReceiveAtValue === "both") && (
                 <Col span={toReceiveAtValue === "both" ? 5 : 11}>
                   <Form.Item
+                    className="receive-hl"
                     label={
-                      <span className="text-amber-900 font-bold">
+                      <span className="text-amber-950 font-extrabold text-[15px]">
                         Direct Receiving Place
                       </span>
                     }
                     name="received_place"
                     rules={[{ required: true, message: "Place is required" }]}
                   >
-                    <Input
-                      placeholder="Direct"
-                      className="w-full font-medium"
-                    />
+                    <Input placeholder="Direct" className="w-full" />
                   </Form.Item>
                 </Col>
               )}
@@ -2370,8 +2375,9 @@ export default function StockInTransit() {
               {(toReceiveAtValue === "depo" || toReceiveAtValue === "both") && (
                 <Col span={toReceiveAtValue === "both" ? 6 : 11}>
                   <Form.Item
+                    className="receive-hl"
                     label={
-                      <span className="text-purple-900 font-bold">
+                      <span className="text-amber-950 font-extrabold text-[15px]">
                         Depot / Branch Name
                       </span>
                     }
@@ -2389,7 +2395,7 @@ export default function StockInTransit() {
                         focusMarkReceivedButton();
                       }}
                       placeholder="Select Depot / Branch"
-                      className="w-full font-medium"
+                      className="w-full"
                       showSearch
                       optionLabelProp="label"
                       optionFilterProp="filterText"
