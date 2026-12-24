@@ -101,6 +101,37 @@ const parseApiDate = (value) => {
   return d.isValid() ? d : null;
 };
 
+// Invoice Date and E-waybill Date cannot be before the LR Date
+const notBeforeLrDate = (label) => ({ getFieldValue }) => ({
+  validator(_, value) {
+    const d = parseApiDate(value);
+    const lr = parseApiDate(getFieldValue("lr_date"));
+    if (d && d.isValid() && lr && lr.isValid() && d.isBefore(lr, "day")) {
+      return Promise.reject(
+        new Error(`${label} cannot be before the LR Date (${lr.format("DD-MM-YYYY")})`),
+      );
+    }
+    return Promise.resolve();
+  },
+});
+
+// Despatch From follows the plant: the Distance Master place with the plant's name, else the place named inside the
+// plant name ("Haldia Plant A" -> Haldia), else the plant's city. null when none of them is a place of the master.
+const dispatchPlaceForPlant = (plant, places) => {
+  const norm = (s) => String(s || "").trim().toLowerCase();
+  const list = (places || []).filter((o) => norm(o));
+  const name = norm(plant?.name || plant?.plant_name);
+  if (!name) return null;
+  const exact = list.find((o) => norm(o) === name);
+  if (exact) return exact;
+  const inside = list
+    .filter((o) => name.includes(norm(o)))
+    .sort((a, b) => b.length - a.length)[0];
+  if (inside) return inside;
+  const city = norm(plant?.city);
+  return (city && list.find((o) => norm(o) === city)) || null;
+};
+
 const fmtDate = (value) => {
   if (!value) return "-";
   const d = parseApiDate(value);
@@ -407,6 +438,43 @@ export default function SaleInvoice() {
     }
   };
 
+  // LR Date / E-waybill Date / E-Invoice Date start on the Invoice Date and follow it, unless the user has typed a
+  // date of his own in them. (With Flow takes the LR Date from the vehicle, so it is left out there.)
+  const lastInvoiceDateRef = useRef(null);
+  const syncDocDates = (newDate, direct = isDirect, force = false) => {
+    const d = parseApiDate(newDate);
+    if (!d || !d.isValid()) return;
+    const prev = lastInvoiceDateRef.current;
+    const update = {};
+    for (const f of direct ? ["lr_date", "ewaybill_date", "einvoice_date"] : ["ewaybill_date", "einvoice_date"]) {
+      const cur = parseApiDate(form.getFieldValue(f));
+      const followsInvoiceDate = !cur || !cur.isValid() || (prev && prev.isValid() && cur.isSame(prev, "day"));
+      if (force || followsInvoiceDate) update[f] = d;
+    }
+    lastInvoiceDateRef.current = d;
+    form.setFieldsValue(update);
+    // the dates moved: check them against the LR Date again
+    form.validateFields(["invoice_date", "ewaybill_date"]).catch(() => {});
+  };
+
+  // Despatch From = the plant picked (when it is a place of the Distance Master)
+  const applyPlantDispatchFrom = async (plant) => {
+    let places = dispatchFromOptions;
+    if (!places.length) {
+      try {
+        places = await getDispatchFromOptions();
+        setDispatchFromOptions(places);
+      } catch {
+        return;
+      }
+    }
+    const place = dispatchPlaceForPlant(plant, places);
+    if (!place || place === form.getFieldValue("dispatch_from")) return;
+    form.setFieldsValue({ dispatch_from: place });
+    // another start place: its Ship To list, and the old Ship To / distance no longer apply
+    if (isDirect) handleDispatchFromChange(place);
+  };
+
   // Direct form: Despatch From / Ship To come from the Distance Master, and the distance of the pair too
   const loadDispatchOptions = async (dispatchFrom) => {
     try {
@@ -636,6 +704,7 @@ export default function SaleInvoice() {
     if (isDirect) {
       form.setFieldsValue({ plant_id: plantId, plant_name: plantName });
       applyPlantLrNo(p);
+      applyPlantDispatchFrom(p);
       goTransport();
       return;
     }
@@ -655,9 +724,9 @@ export default function SaleInvoice() {
       lr_no: undefined,
       lr_date: null,
       ewaybill_no: undefined,
-      ewaybill_date: null,
+      ewaybill_date: parseApiDate(form.getFieldValue("invoice_date")),
       einvoice_no: undefined,
-      einvoice_date: null,
+      einvoice_date: parseApiDate(form.getFieldValue("invoice_date")),
       payment_due_date: null,
       items: [
         {
@@ -677,6 +746,7 @@ export default function SaleInvoice() {
       round_off_amount: 0,
       grand_total: 0,
     });
+    applyPlantDispatchFrom(p);
 
     setSelectedCustomerGst("");
     setAvailableCustomers([]);
@@ -1272,9 +1342,15 @@ export default function SaleInvoice() {
     await loadPlants();
     loadMasterDropdowns();
 
-    // The plant is picked by the user from the plants the API gives
+    // The plant is picked by the user from the plants the API gives.
+    // LR Date (Direct only: With Flow takes it from the vehicle), E-waybill Date and E-Invoice Date start on the Invoice Date.
+    const today = dayjs();
+    lastInvoiceDateRef.current = today;
     form.setFieldsValue({
-      invoice_date: dayjs(),
+      invoice_date: today,
+      lr_date: mode === "direct" ? today : null,
+      ewaybill_date: today,
+      einvoice_date: today,
       dispatch_from: "Haldia",
       items: [
         {
@@ -1296,6 +1372,7 @@ export default function SaleInvoice() {
     });
 
     if (mode === "direct") loadDispatchOptions("Haldia");
+    else getDispatchFromOptions().then(setDispatchFromOptions).catch(() => {});
 
     // With Flow: every in-transit vehicle is listed until a plant is picked (then the list follows the plant).
     // (A Direct invoice picks its vehicle from the Vehicle Master instead.)
@@ -1324,6 +1401,7 @@ export default function SaleInvoice() {
     // The stock is checked when an invoice is made, not when it is edited
     stockRef.current = { loaded: false, items: [] };
     setEditingId(record.id || record.sale_invoice_id);
+    lastInvoiceDateRef.current = null;
     setFileList([]);
     setEditingDocUrl(record.einvoice_pdf || record.invoice_copy_url || null);
 
@@ -1579,7 +1657,12 @@ export default function SaleInvoice() {
         isDirect && !editingId && err?.errorFields && stockRef.current.loaded
           ? stockShortages(stockRef.current.items, form.getFieldValue("items"))
           : [];
-      if (short.length) {
+      const lrRuleError = (err?.errorFields || [])
+        .flatMap((f) => f.errors || [])
+        .find((m) => m.includes("cannot be before the LR Date"));
+      if (lrRuleError && !short.length) {
+        message.error(lrRuleError);
+      } else if (short.length) {
         message.error(
           `Stock is not available - ${short
             .map(
@@ -2097,7 +2180,10 @@ export default function SaleInvoice() {
                     </span>
                   }
                   name="invoice_date"
-                  rules={[{ required: true, message: "Required" }]}
+                  rules={[
+                    { required: true, message: "Required" },
+                    notBeforeLrDate("Invoice Date"),
+                  ]}
                 >
                   <AppDatePicker
                     ref={invoiceDateRef}
@@ -2106,7 +2192,11 @@ export default function SaleInvoice() {
                     disabledDate={(current) =>
                       createFinancialYearDisabledDate(selectedFY)(current)
                     }
-                    onChange={(d) => applyCustomerDueDate(undefined, d)}
+                    onChange={(d) => {
+                      applyCustomerDueDate(undefined, d);
+                      // a new invoice: the LR / E-waybill / E-Invoice dates follow the Invoice Date
+                      if (d && !editingId) syncDocDates(d);
+                    }}
                     onTabComplete={() => {
                       if (isDirect) goPlant();
                       else setTimeout(() => plantSelectRef.current?.focus(), 50);
@@ -2568,6 +2658,10 @@ export default function SaleInvoice() {
                       disabledDate={(current) =>
                         createFinancialYearDisabledDate(selectedFY)(current)
                       }
+                      onChange={() => {
+                        // Invoice Date and E-waybill Date cannot be before the LR Date
+                        form.validateFields(["invoice_date", "ewaybill_date"]).catch(() => {});
+                      }}
                       onTabComplete={() => {
                         setTimeout(() => ewaybillNoRef.current?.focus(), 50);
                       }}
@@ -2635,6 +2729,7 @@ export default function SaleInvoice() {
                     </span>
                   }
                   name="ewaybill_date"
+                  rules={[notBeforeLrDate("E-waybill Date")]}
                 >
                   <AppDatePicker
                     ref={ewaybillDateRef}
