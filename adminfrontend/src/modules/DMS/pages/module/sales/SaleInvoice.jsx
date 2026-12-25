@@ -373,7 +373,7 @@ export default function SaleInvoice() {
       if (seq === customerRatesSeqRef.current) setCustomerRates([]);
     }
   };
-  // The contract rates that match the item of one row (newest contract first)
+  // The contract rates that match the item of one row (oldest contract first)
   const ratesForRow = (rowIdx) => {
     const row = (form.getFieldValue("items") || [])[rowIdx] || {};
     return customerRates.filter((ci) =>
@@ -591,9 +591,21 @@ export default function SaleInvoice() {
       const list = extractArray(res);
       const validList = Array.isArray(list) ? list.filter(Boolean) : [];
 
+      // Haldia plants first, then Bhadrak, then the rest (the API order is kept inside each group)
+      const plantRank = (p) => {
+        const text = `${p.name || p.plant_name || ""} ${p.city || ""}`.toLowerCase();
+        if (text.includes("haldia")) return 0;
+        if (text.includes("bhadrak")) return 1;
+        return 2;
+      };
+      const ordered = validList
+        .map((p, i) => ({ p, i, r: plantRank(p) }))
+        .sort((a, b) => a.r - b.r || a.i - b.i)
+        .map((x) => x.p);
+
       // Only the plants / depos the API gives: no fixed "Direct" entry is added
-      setPlants(validList);
-      return validList;
+      setPlants(ordered);
+      return ordered;
     } catch (err) {
       console.error("Error loading plants:", err);
       setPlants([]);
@@ -895,10 +907,11 @@ export default function SaleInvoice() {
   // Direct: once the last row has its item and rate, the next (blank) item row opens by itself.
   // If the user never picks an item for it, it is left out when the invoice is saved.
   const addBlankItemRow = (rowIdx) => {
-    if (!isDirect) return;
+    if (!isDirect) return false;
     const items = form.getFieldValue("items") || [];
-    if (rowIdx !== items.length - 1 || !items[rowIdx]?.item_name) return;
+    if (rowIdx !== items.length - 1 || !items[rowIdx]?.item_name) return false;
     form.setFieldsValue({ items: [...items, blankItemRow()] });
+    return true;
   };
   // A row after the first one with no item is that waiting blank row: it needs nothing and is not saved
   const rowNeeded = (getFieldValue, rowIdx) =>
@@ -911,9 +924,15 @@ export default function SaleInvoice() {
     items[rowIdx] = { ...items[rowIdx], rate: contractTaxableRate(ci) };
     form.setFieldsValue({ items });
     handleItemFieldChange(rowIdx);
-    addBlankItemRow(rowIdx);
+    const opened = addBlankItemRow(rowIdx);
     setOpenRateIdx(null);
-    focusItemField(rowIdx, "discount_percent");
+    if (opened) {
+      // Rate chosen: the new item row opens and its Item list shows at once
+      focusItemField(rowIdx + 1, "item_name");
+      setItemOpenIdx(rowIdx + 1);
+    } else {
+      focusItemField(rowIdx, "discount_percent");
+    }
   };
 
   /* ---------------- CUSTOMER CHANGE HANDLER ---------------- */
@@ -1886,7 +1905,18 @@ export default function SaleInvoice() {
             Uploaded
           </Tag>
         ) : (
-          <Tag color="default">Pending</Tag>
+          <Tag
+            color="orange"
+            className="font-bold"
+            style={{
+              fontWeight: 700,
+              background: "#FFEDD5",
+              borderColor: "#FB923C",
+              color: "#C2410C",
+            }}
+          >
+            Pending
+          </Tag>
         );
       },
       width: 140,
