@@ -67,6 +67,13 @@ const RECEIVED_AT_OPTIONS = [
   // { label: "Both (Split Direct & Depot)", value: "both" },
 ];
 
+// What the "Direct Receiving Place" shows when no place is typed (it used to be "Direct")
+const DIRECT_TRANSIT_PLACE = "Direct Transit Sale";
+// "Direct" (old receipts), "Direct Transit Sale" or nothing: not the name of a real place
+const isGenericPlace = (p) =>
+  /^direct( transit sale)?$/i.test(String(p || "").trim()) ||
+  !String(p || "").trim();
+
 const FALLBACK_DEPOS = [
   { id: "depo-1", name: "Bhubaneswar Depo", code: "BBS-01" },
   { id: "depo-2", name: "Cuttack Depo", code: "CTC-01" },
@@ -100,7 +107,9 @@ const fmtDate = (d) => {
 };
 
 const firstFilled = (values) =>
-  values.find((v) => v !== undefined && v !== null && String(v).trim() !== "") || "";
+  values.find(
+    (v) => v !== undefined && v !== null && String(v).trim() !== "",
+  ) || "";
 
 const earliest = (dates) =>
   dates.length ? dates.reduce((a, b) => (a.isBefore(b) ? a : b)) : null;
@@ -118,7 +127,12 @@ const addInvoiceDetailsToVehicle = (vehicle, invoiceById) => {
   );
 
   const startDates = invoices
-    .map((inv, i) => parseApiDate(inv.invoice_date) || parseApiDate(metas[i].invoice_date) || parseApiDate(metas[i].created_at))
+    .map(
+      (inv, i) =>
+        parseApiDate(inv.invoice_date) ||
+        parseApiDate(metas[i].invoice_date) ||
+        parseApiDate(metas[i].created_at),
+    )
     .filter(Boolean);
   const start = earliest(startDates);
 
@@ -140,7 +154,10 @@ const addInvoiceDetailsToVehicle = (vehicle, invoiceById) => {
     received_count: receivedInvoices.length,
     dispatch_from: firstFilled(metas.map((m) => m.dispatch_from)),
     dispatch_to: firstFilled(metas.map((m) => m.ship_to || m.dispatch_to)),
-    gross_weight: metas.reduce((sum, m) => sum + Number(m.total_gross_weight || 0), 0),
+    gross_weight: metas.reduce(
+      (sum, m) => sum + Number(m.total_gross_weight || 0),
+      0,
+    ),
     in_transit_days: start
       ? Math.max(0, end.startOf("day").diff(start.startOf("day"), "day"))
       : null,
@@ -171,6 +188,15 @@ export default function StockInTransit() {
   // Batch Receive asks for one receiving date first; every selected invoice is received on that date
   const [batchDateOpen, setBatchDateOpen] = useState(false);
   const [batchReceiveDate, setBatchReceiveDate] = useState(null);
+  // Batch Receive also asks To Be Received At and the place / depot (like the single Receive form)
+  const [batchReceivedAt, setBatchReceivedAt] = useState("direct");
+  const [batchPlace, setBatchPlace] = useState(DIRECT_TRANSIT_PLACE);
+  const [batchDepo, setBatchDepo] = useState(null);
+  const [batchAtOpen, setBatchAtOpen] = useState(false);
+  const [batchDepoOpen, setBatchDepoOpen] = useState(false);
+  const batchAtRef = useRef(null);
+  const batchPlaceRef = useRef(null);
+  const batchDepoRef = useRef(null);
   const [revertingInvoiceId, setRevertingInvoiceId] = useState(null);
 
   // Step 3: Stock Receiving Modal State (Per Invoice)
@@ -210,12 +236,12 @@ export default function StockInTransit() {
       const rawList = Array.isArray(res)
         ? res
         : Array.isArray(res?.data)
-        ? res.data
-        : Array.isArray(res?.results)
-        ? res.results
-        : Array.isArray(res?.data?.results)
-        ? res.data.results
-        : [];
+          ? res.data
+          : Array.isArray(res?.results)
+            ? res.results
+            : Array.isArray(res?.data?.results)
+              ? res.data.results
+              : [];
 
       const normalizedList = rawList
         .map((d, index) => {
@@ -478,7 +504,9 @@ export default function StockInTransit() {
       });
 
       setVehicleList(
-        processedVehicles.map((v) => addInvoiceDetailsToVehicle(v, invoiceById)),
+        processedVehicles.map((v) =>
+          addInvoiceDetailsToVehicle(v, invoiceById),
+        ),
       );
     } catch (error) {
       console.error("Error loading stock in transit vehicles:", error);
@@ -535,8 +563,8 @@ export default function StockInTransit() {
     (selectedVehicle?.invoices || []).filter(
       (inv) =>
         selectedInvoiceRowKeys.includes(
-          inv.purchase_invoice_id || inv.invoice_no
-        ) && inv.status !== "Received"
+          inv.purchase_invoice_id || inv.invoice_no,
+        ) && inv.status !== "Received",
     );
 
   // "Batch Receive Selected" button: ask for the receiving date first (today is pre-filled)
@@ -547,8 +575,17 @@ export default function StockInTransit() {
       return;
     }
     setBatchReceiveDate(dayjs());
+    setBatchReceivedAt("direct");
+    setBatchPlace(DIRECT_TRANSIT_PLACE);
+    setBatchDepo(null);
+    setBatchAtOpen(false);
+    setBatchDepoOpen(false);
     setBatchDateOpen(true);
   };
+
+  // The batch can be received once a date is given, and a depot when "Depot (Branch)" is chosen
+  const batchReady =
+    !!batchReceiveDate && (batchReceivedAt === "depo" ? !!batchDepo : true);
 
   // Latest invoice date among the invoices being batch received (a receiving date before it is suspicious)
   const batchLatestInvoiceDate = (() => {
@@ -574,10 +611,16 @@ export default function StockInTransit() {
       return;
     }
 
+    const toDepo = batchReceivedAt === "depo";
+    if (toDepo && !batchDepo) {
+      message.warning("Select the Depot / Branch.");
+      return;
+    }
+
     try {
       setBatchReceiving(true);
       const todayStr = dayjs(receiveDate).format("YYYY-MM-DD");
-      const defaultPlace = "Direct";
+      const placeText = String(batchPlace || "").trim() || DIRECT_TRANSIT_PLACE;
 
       let successCount = 0;
       for (const inv of invoicesToReceive) {
@@ -587,7 +630,9 @@ export default function StockInTransit() {
         const transitDays = invDate
           ? Math.max(
               0,
-              dayjs(receiveDate).startOf("day").diff(invDate.startOf("day"), "day"),
+              dayjs(receiveDate)
+                .startOf("day")
+                .diff(invDate.startOf("day"), "day"),
             )
           : 0;
 
@@ -597,8 +642,8 @@ export default function StockInTransit() {
           return {
             purchase_invoice_item_id:
               item.purchase_invoice_item_id || item.item_id || item.id,
-            direct_qty: String(invQty.toFixed(2)),
-            depo_qty: "0.00",
+            direct_qty: toDepo ? "0.00" : String(invQty.toFixed(2)),
+            depo_qty: toDepo ? String(invQty.toFixed(2)) : "0.00",
             claim_reason: "None",
             claim_unit: item.unit || "TIN",
             claim_rate: String(rate.toFixed(2)),
@@ -613,9 +658,10 @@ export default function StockInTransit() {
           purchase_invoice_id: inv.purchase_invoice_id || inv.id,
           stock_received_on: todayStr,
           transit_days: transitDays,
-          to_be_received_at: "direct",
-          received_place: defaultPlace,
-          depo: null,
+          to_be_received_at: toDepo ? "depo" : "direct",
+          received_place: toDepo ? null : placeText,
+          depo: toDepo ? batchDepo : null,
+          depo_name: toDepo ? batchDepo : null,
           status: "Received",
           items: formattedItems,
         };
@@ -634,7 +680,9 @@ export default function StockInTransit() {
       }
 
       if (successCount === invoicesToReceive.length) {
-        message.success(`Successfully batch received ${successCount} invoice(s)!`);
+        message.success(
+          `Successfully batch received ${successCount} invoice(s)!`,
+        );
       } else {
         message.warning(
           `Received ${successCount} of ${invoicesToReceive.length} invoice(s). The rest were not saved, please check and try again.`,
@@ -769,11 +817,13 @@ export default function StockInTransit() {
 
     const defaultPlace =
       initialReceivedAt === "direct"
-        ? invoiceRecord.received_place || "Direct"
+        ? isGenericPlace(invoiceRecord.received_place)
+          ? DIRECT_TRANSIT_PLACE
+          : invoiceRecord.received_place
         : invoiceRecord.received_place ||
           parentVehicle?.place ||
           invoiceRecord.place ||
-          "Direct";
+          DIRECT_TRANSIT_PLACE;
     const defaultDepo = invoiceRecord.depo_name || invoiceRecord.depo || "";
 
     const formattedItems = (invoiceRecord.items || []).map((item) => {
@@ -783,7 +833,7 @@ export default function StockInTransit() {
       const unitOptions = getItemUnitOptions(item, productsList);
 
       const defaultClaimUnit =
-        item.claim_unit || (unitOptions[0]?.value || item.unit || "TIN");
+        item.claim_unit || unitOptions[0]?.value || item.unit || "TIN";
       const matchedUnitOpt =
         unitOptions.find((u) => u.value === defaultClaimUnit) || unitOptions[0];
       const claimRate = Number(
@@ -890,8 +940,7 @@ export default function StockInTransit() {
 
     const updated = items.map((i) => {
       const invQty = Number(i.invoiced_qty || 0);
-      const unitOptions =
-        i.unit_options || getItemUnitOptions(i, productsList);
+      const unitOptions = i.unit_options || getItemUnitOptions(i, productsList);
       const matchedUnitOpt =
         unitOptions.find((u) => u.value === i.claim_unit) || unitOptions[0];
       const claimQty = Number(i.claim_qty || 0);
@@ -919,11 +968,11 @@ export default function StockInTransit() {
       depo: value !== "direct" ? form.getFieldValue("depo") || "" : null,
       received_place:
         value === "direct"
-          ? "Direct"
+          ? DIRECT_TRANSIT_PLACE
           : value !== "depo"
             ? form.getFieldValue("received_place") ||
               selectedVehicle?.place ||
-              "Direct"
+              DIRECT_TRANSIT_PLACE
             : null,
     });
   };
@@ -936,8 +985,7 @@ export default function StockInTransit() {
     const currentItem = { ...items[index], [field]: value };
     const invQty = Number(currentItem.invoiced_qty || 0);
     const unitOptions =
-      currentItem.unit_options ||
-      getItemUnitOptions(currentItem, productsList);
+      currentItem.unit_options || getItemUnitOptions(currentItem, productsList);
 
     if (field === "claim_reason") {
       if (value === "None") {
@@ -1120,8 +1168,7 @@ export default function StockInTransit() {
   const handleApplyBatchClaimReason = (reason) => {
     const items = form.getFieldValue("items") || [];
     const updated = items.map((i) => {
-      const unitOptions =
-        i.unit_options || getItemUnitOptions(i, productsList);
+      const unitOptions = i.unit_options || getItemUnitOptions(i, productsList);
       if (reason === "None") {
         return {
           ...i,
@@ -1140,8 +1187,7 @@ export default function StockInTransit() {
         ...i,
         claim_reason: reason,
         claim_unit: i.claim_unit || defaultOpt?.value || i.unit,
-        claim_rate:
-          i.claim_rate || defaultOpt?.rate || Number(i.rate || 0),
+        claim_rate: i.claim_rate || defaultOpt?.rate || Number(i.rate || 0),
       };
     });
     form.setFieldsValue({ items: updated });
@@ -1162,9 +1208,11 @@ export default function StockInTransit() {
         to_be_received_at: values.to_be_received_at || "direct",
         received_place:
           values.to_be_received_at === "direct"
-            ? values.received_place || "Direct"
+            ? values.received_place || DIRECT_TRANSIT_PLACE
             : values.to_be_received_at !== "depo"
-              ? values.received_place || selectedVehicle?.place || "Direct"
+              ? values.received_place ||
+                selectedVehicle?.place ||
+                DIRECT_TRANSIT_PLACE
               : null,
         depo: values.to_be_received_at !== "direct" ? values.depo : null,
         depo_name: values.to_be_received_at !== "direct" ? values.depo : null,
@@ -1175,7 +1223,9 @@ export default function StockInTransit() {
           depo_qty: String(Number(item.depo_qty || 0).toFixed(2)),
           claim_reason: item.claim_reason || "None",
           claim_unit: item.claim_unit || item.unit,
-          claim_rate: String(Number(item.claim_rate || item.rate || 0).toFixed(2)),
+          claim_rate: String(
+            Number(item.claim_rate || item.rate || 0).toFixed(2),
+          ),
           claim_qty: String(Number(item.claim_qty || 0).toFixed(2)),
           claim_amount: String(Number(item.claim_amount || 0).toFixed(2)),
           narration: item.narration || "",
@@ -1223,16 +1273,23 @@ export default function StockInTransit() {
     if (!vehicleKey) return null;
 
     const res = await getSaleInvoicesStrict();
-    const saleInvoices = Array.isArray(res) ? res : res?.data || res?.results || [];
+    const saleInvoices = Array.isArray(res)
+      ? res
+      : res?.data || res?.results || [];
     const purchaseDate = parseApiDate(invoiceRecord.invoice_date);
 
     return (
       saleInvoices.find((sale) => {
-        if (normalizeVehicleNo(sale.vehicle_number || sale.vehicle_no) !== vehicleKey) {
+        if (
+          normalizeVehicleNo(sale.vehicle_number || sale.vehicle_no) !==
+          vehicleKey
+        ) {
           return false;
         }
         const saleDate = parseApiDate(sale.invoice_date);
-        return !purchaseDate || !saleDate || !saleDate.isBefore(purchaseDate, "day");
+        return (
+          !purchaseDate || !saleDate || !saleDate.isBefore(purchaseDate, "day")
+        );
       }) || null
     );
   };
@@ -1277,14 +1334,18 @@ export default function StockInTransit() {
       okButtonProps: { danger: true },
       onOk: async () => {
         if (!stockIds.length) {
-          message.warning("Nothing to change: no received details found for this invoice.");
+          message.warning(
+            "Nothing to change: no received details found for this invoice.",
+          );
           return;
         }
         try {
           for (const id of stockIds) {
             await deleteStockInTransit(id);
           }
-          message.success(`Invoice ${invoiceRecord.invoice_no} is Pending again.`);
+          message.success(
+            `Invoice ${invoiceRecord.invoice_no} is Pending again.`,
+          );
         } catch (err) {
           console.error("Revert to pending failed:", err);
           message.error(
@@ -1368,7 +1429,9 @@ export default function StockInTransit() {
       "Despatch From": v.dispatch_from || "",
       "Despatch To": v.dispatch_to || "",
       "Total Qty": v.total_qty,
-      "Gross Weight (Ton)": v.gross_weight ? Number(v.gross_weight).toFixed(3) : "",
+      "Gross Weight (Ton)": v.gross_weight
+        ? Number(v.gross_weight).toFixed(3)
+        : "",
       "No. of Invoice": v.invoices_count,
       "Total Amount": v.total_amount,
       "In Transit / No of days": v.in_transit_days ?? "",
@@ -1423,7 +1486,8 @@ export default function StockInTransit() {
       title: <span className="text-amber-900 font-bold">Transport</span>,
       dataIndex: "transport_name",
       width: 170,
-      render: (text) => (text ? <span className="font-medium">{text}</span> : "-"),
+      render: (text) =>
+        text ? <span className="font-medium">{text}</span> : "-",
     },
     {
       title: <span className="text-amber-900 font-bold">Despatch From</span>,
@@ -1449,7 +1513,9 @@ export default function StockInTransit() {
       ),
     },
     {
-      title: <span className="text-amber-900 font-bold">Gross Weight (Ton)</span>,
+      title: (
+        <span className="text-amber-900 font-bold">Gross Weight (Ton)</span>
+      ),
       dataIndex: "gross_weight",
       width: 110,
       align: "right",
@@ -1550,7 +1616,8 @@ export default function StockInTransit() {
       render: (val, record) => {
         if (!val) return <span className="text-gray-400">-</span>;
         const total = record.invoices_count || record.invoices?.length || 0;
-        const partial = record.received_count > 0 && record.received_count < total;
+        const partial =
+          record.received_count > 0 && record.received_count < total;
         return (
           <div className="leading-tight">
             <div className="font-medium text-green-700">{val}</div>
@@ -1667,14 +1734,19 @@ export default function StockInTransit() {
       render: (dest, record) => {
         if (dest === "depo")
           return (
-            <Tag color="purple">Depot (Branch): {record.depo_name || "Depot"}</Tag>
+            <Tag color="purple">
+              Depot (Branch): {record.depo_name || "Depot"}
+            </Tag>
           );
         if (dest === "both")
           return <Tag color="cyan">Both (Direct + Depot)</Tag>;
         if (dest === "direct")
           return (
             <Tag color="gold">
-              Direct Transit Sale ({record.received_place || "Plant"})
+              Direct Transit Sale
+              {isGenericPlace(record.received_place)
+                ? ""
+                : ` (${record.received_place})`}
             </Tag>
           );
         return <span className="text-gray-400">-</span>;
@@ -2026,16 +2098,17 @@ export default function StockInTransit() {
                 </Button>
               </Space>
               <Modal
-                title="Batch Receive - Receiving Date"
+                title="Batch Receive - Receiving Details"
                 open={batchDateOpen}
-                width={420}
+                width={480}
                 centered
                 destroyOnHidden
                 maskClosable={false}
                 okText="Receive Invoices"
                 okButtonProps={{
-                  disabled: !batchReceiveDate,
-                  className: "bg-emerald-600! hover:bg-emerald-700! border-none!",
+                  disabled: !batchReady,
+                  className:
+                    "bg-emerald-600! hover:bg-emerald-700! border-none!",
                 }}
                 confirmLoading={batchReceiving}
                 cancelButtonProps={{ disabled: batchReceiving }}
@@ -2043,8 +2116,8 @@ export default function StockInTransit() {
                 onCancel={() => !batchReceiving && setBatchDateOpen(false)}
               >
                 <div className="mb-3 text-sm text-gray-700">
-                  {getBatchInvoicesToReceive().length} invoice(s) will be marked as
-                  received on the date below.
+                  {getBatchInvoicesToReceive().length} invoice(s) will be marked
+                  as received on the date below.
                 </div>
                 <div className="mb-1 text-xs font-bold text-amber-900">
                   Stock Received On
@@ -2057,6 +2130,13 @@ export default function StockInTransit() {
                   disabledDate={(current) =>
                     createFinancialYearDisabledDate(selectedFY)(current)
                   }
+                  onTabComplete={() => {
+                    // Date filled: on to To Be Received At with its list already open
+                    setTimeout(() => {
+                      batchAtRef.current?.focus();
+                      setBatchAtOpen(true);
+                    }, 50);
+                  }}
                 />
                 {batchReceiveDate &&
                   batchLatestInvoiceDate &&
@@ -2065,9 +2145,83 @@ export default function StockInTransit() {
                     .isBefore(batchLatestInvoiceDate.startOf("day")) && (
                     <div className="mt-2 text-xs text-red-600">
                       This date is before an invoice date (
-                      {batchLatestInvoiceDate.format("DD-MM-YYYY")}). Please check it.
+                      {batchLatestInvoiceDate.format("DD-MM-YYYY")}). Please
+                      check it.
                     </div>
                   )}
+                <div className="mt-3 mb-1 text-xs font-bold text-amber-900">
+                  To Be Received At
+                </div>
+                <Select
+                  ref={batchAtRef}
+                  className="w-full font-semibold"
+                  placeholder="Select Location"
+                  value={batchReceivedAt}
+                  open={batchAtOpen}
+                  onDropdownVisibleChange={setBatchAtOpen}
+                  onChange={setBatchReceivedAt}
+                  // onSelect (not onChange): it also fires when the already chosen option is picked again
+                  onSelect={(value) => {
+                    setBatchAtOpen(false);
+                    setTimeout(() => {
+                      if (value === "depo") {
+                        batchDepoRef.current?.focus();
+                        setBatchDepoOpen(true);
+                      } else {
+                        batchPlaceRef.current?.focus();
+                      }
+                    }, 100);
+                  }}
+                >
+                  {RECEIVED_AT_OPTIONS.map((opt) => (
+                    <Option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </Option>
+                  ))}
+                </Select>
+                {batchReceivedAt === "depo" ? (
+                  <>
+                    <div className="mt-3 mb-1 text-xs font-bold text-purple-900">
+                      Depot / Branch Name
+                    </div>
+                    <Select
+                      ref={batchDepoRef}
+                      className="w-full font-medium"
+                      placeholder="Select Depot / Branch"
+                      showSearch
+                      allowClear
+                      optionFilterProp="label"
+                      value={batchDepo}
+                      open={batchDepoOpen}
+                      onDropdownVisibleChange={setBatchDepoOpen}
+                      onChange={(v) => setBatchDepo(v || null)}
+                      onSelect={() => setBatchDepoOpen(false)}
+                      options={deposList.map((d) => ({
+                        value: d.name,
+                        label: d.short_name
+                          ? `${d.name} (${d.short_name})`
+                          : d.name,
+                      }))}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-3 mb-1 text-xs font-bold text-amber-900">
+                      Direct Receiving Place
+                    </div>
+                    <Input
+                      ref={batchPlaceRef}
+                      className="w-full font-medium"
+                      placeholder={DIRECT_TRANSIT_PLACE}
+                      value={batchPlace}
+                      onChange={(e) => setBatchPlace(e.target.value)}
+                      onPressEnter={() =>
+                        batchReady &&
+                        handleBatchReceiveInvoices(batchReceiveDate)
+                      }
+                    />
+                  </>
+                )}
               </Modal>
             </div>
             <Table
@@ -2370,7 +2524,10 @@ export default function StockInTransit() {
                     name="received_place"
                     rules={[{ required: true, message: "Place is required" }]}
                   >
-                    <Input placeholder="Direct" className="w-full" />
+                    <Input
+                      placeholder={DIRECT_TRANSIT_PLACE}
+                      className="w-full font-medium"
+                    />
                   </Form.Item>
                 </Col>
               )}
@@ -2423,7 +2580,10 @@ export default function StockInTransit() {
                                 {displayName}
                               </span>
                               {shortCode && (
-                                <Tag color="purple" className="ml-2 font-medium">
+                                <Tag
+                                  color="purple"
+                                  className="ml-2 font-medium"
+                                >
                                   {shortCode}
                                 </Tag>
                               )}
@@ -2499,7 +2659,9 @@ export default function StockInTransit() {
               <Col span={2}>Shortage Unit</Col>
               <Col span={2}>Shortage Rate (₹)</Col>
               <Col span={2}>Claim Amt (₹)</Col>
-              <Col span={toReceiveAtValue === "both" ? 3 : 5}>Item Narration</Col>
+              <Col span={toReceiveAtValue === "both" ? 3 : 5}>
+                Item Narration
+              </Col>
             </Row>
 
             <Form.List name="items">
@@ -2864,7 +3026,9 @@ export default function StockInTransit() {
                       {RECEIVED_AT_OPTIONS.find(
                         (o) =>
                           o.value ===
-                          String(viewInvoice.to_be_received_at || "direct").toLowerCase(),
+                          String(
+                            viewInvoice.to_be_received_at || "direct",
+                          ).toLowerCase(),
                       )?.label ||
                         viewInvoice.to_be_received_at ||
                         "Direct Transit Sale"}
