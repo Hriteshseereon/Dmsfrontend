@@ -427,7 +427,7 @@ export default function VendorTab() {
         name: p.plantName,
         address: p.address,
         fax_no: p.faxNo,
-        // invoice numbers of this plant: <series>-<financial year>-0001, 0002 ... (blank = old numbering)
+        // invoice numbers of this plant: <series>-00001-<financial year>, 00002 ... (blank = old numbering)
         sale_invoice_series: (p.saleInvoiceSeries || "").trim(),
         country: p.country,
         state: p.state,
@@ -1279,7 +1279,11 @@ export default function VendorTab() {
                 <Form.Item
                   label="Status"
                   name="status"
-                  extra={isAdmin ? "Set Active to approve this record, or Inactive to switch it off." : "Only admin can change status. New records stay Inactive until approved."}
+                  extra={
+                    isAdmin
+                      ? "Set Active to approve this record, or Inactive to switch it off."
+                      : "Only admin can change status. New records stay Inactive until approved."
+                  }
                 >
                   <Select
                     className={selectClass}
@@ -1726,7 +1730,7 @@ export default function VendorTab() {
                             {...restField}
                             name={[name, "saleInvoiceSeries"]}
                             label="Sale Invoice Series"
-                            tooltip="Sale invoices of this plant are numbered from this series and the financial year of the invoice date: AUM-HAL-H gives AUM-HAL-H-26/27-0001, AUM-HAL-H-26/27-0002 ... and from April the next financial year starts again from AUM-HAL-H-27/28-0001. The same series can be given to more than one plant (they then share one running number). Left blank: AUM + first 3 letters of the plant name is used (AUM-HAL-26/27-0001)."
+                            tooltip="Sale invoices of this plant are numbered from this series and the financial year of the invoice date: AUM-HAL-H gives AUM-HAL-H-00001-26/27, AUM-HAL-H-00002-26/27 ... and from April the next financial year starts again from AUM-HAL-H-00001-27/28. The same series can be given to more than one plant (they then share one running number). Left blank: AUM + first 3 letters of the plant name is used (AUM-HAL-00001-26/27)."
                             normalize={(v) =>
                               (v || "").toUpperCase().replace(/\s+/g, "")
                             }
