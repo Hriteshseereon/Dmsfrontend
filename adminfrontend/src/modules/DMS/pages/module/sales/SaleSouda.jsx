@@ -2456,7 +2456,12 @@ export default function SalesSouda() {
           columns={columns}
           dataSource={data}
           loading={loading}
-          pagination={false}
+          // Paged like the Sale Invoice list: every contract row on one page made each render of this page slow
+          pagination={{
+            defaultPageSize: 20,
+            showSizeChanger: true,
+            pageSizeOptions: [10, 20, 50, 100],
+          }}
           scroll={{
             x: 1500,
             y: "calc(100vh - 230px)",

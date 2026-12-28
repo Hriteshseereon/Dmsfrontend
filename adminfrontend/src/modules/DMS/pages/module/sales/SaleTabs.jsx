@@ -25,6 +25,13 @@ export const SALES_TAB_DEFINITIONS = [
   },
 ];
 
+// The tab pages take no props. Memoised, a re-render of SaleTabs (a tab click sets the active tab and changes the
+// route, which is 3-4 renders in a row) no longer re-renders both big pages again each time: the hidden Sale
+// Contracts page, with all its rows, was being rebuilt over and over while the Sale Invoice tab was opening.
+const TAB_CONTENT = Object.fromEntries(
+  SALES_TAB_DEFINITIONS.map((tab) => [tab.id, React.memo(tab.Component)])
+);
+
 export default function SaleTabs() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -93,7 +100,7 @@ export default function SaleTabs() {
 
   const tabItems = visibleTabs.map((tab) => {
     const Icon = tab.Icon;
-    const Content = tab.Component;
+    const Content = TAB_CONTENT[tab.id];
     return {
       key: tab.id,
       label: (
