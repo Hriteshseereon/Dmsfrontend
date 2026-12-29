@@ -3934,6 +3934,7 @@ export default function PurchaseInvoice() {
                                 setOpenRateIdx(open ? field.name : null)
                               }
                               placeholder="Select Rate"
+                              frequentFirst={false} // oldest contract first
                               className="w-full font-bold text-xs"
                               optionLabelProp="label"
                               // a saved rate whose souda list is not loaded still shows with 2 decimals (₹120.90)

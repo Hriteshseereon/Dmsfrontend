@@ -2256,6 +2256,7 @@ export default function SaleInvoice() {
                     ref={plantSelectRef}
                     placeholder="Select Plant / Depo"
                     showSearch
+                    frequentFirst={false} // the list has its own order: Haldia, Bhadrak, then the rest
                     optionFilterProp="children"
                     className="font-semibold"
                     style={{ height: "38px" }}
@@ -3243,6 +3244,7 @@ export default function SaleInvoice() {
                                         setOpenRateIdx(o ? field.name : null)
                                       }
                                       placeholder="Select Rate"
+                                      frequentFirst={false} // oldest contract first
                                       className="w-full font-bold"
                                       style={{ height: "36px", fontSize: "13px" }}
                                       optionLabelProp="label"
@@ -3934,11 +3936,14 @@ export default function SaleInvoice() {
               <Col span={3}>
                 <Form.Item
                   label={
-                    <span className="text-amber-700 font-semibold text-xs">
-                      Ship To
+                    <span className="text-amber-800 font-bold text-xs">
+                      Ship To <span className="text-red-500">*</span>
                     </span>
                   }
                   name="ship_to"
+                  rules={[
+                    { required: true, whitespace: true, message: "Ship To is mandatory" },
+                  ]}
                 >
                   {isDirect ? (
                     <Select

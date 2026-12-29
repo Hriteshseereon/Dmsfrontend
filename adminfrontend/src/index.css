@@ -157,7 +157,6 @@
   font-weight: 600;
 }
 
-
 /* Purchase In-Transit receive form (Stock Received On / Transit Days / To Be Received At /
    Direct Receiving Place / Depot): bold, highlighted fields */
 .receive-hl .ant-picker,
@@ -192,4 +191,51 @@
 .receive-hl .ant-select-focused .ant-select-selector {
   border-color: #ea580c !important;
   box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.3) !important;
+}
+
+/* ------------------------
+   Placeholder text of the form fields
+   ------------------------
+   The default (antd / browser) placeholder is a very light grey that is hard to read next to the amber field
+   borders. Every placeholder in the portal - text inputs, text areas, number inputs, selects (incl. the
+   searchable ones), date pickers - uses this one blue instead. Change the colour here, in one place.
+   #2f6fd0 is about 4.9:1 on white (readable) and clearly different from the black text a user types.
+   !important: antd writes its own placeholder colour at the same specificity. */
+:root {
+  --dms-placeholder-color: #2f6fd0;
+  --dms-placeholder-disabled-opacity: 0.55;
+}
+
+input::placeholder,
+textarea::placeholder,
+.ant-input::placeholder,
+.ant-input-number-input::placeholder,
+.ant-picker-input > input::placeholder,
+.ant-select-selection-search-input::placeholder {
+  color: var(--dms-placeholder-color) !important;
+  opacity: 1 !important; /* Firefox greys a placeholder with opacity .54 by default */
+}
+
+/* antd Select / Cascader / TreeSelect / AutoComplete draw the placeholder as an element, not as ::placeholder */
+.ant-select-selection-placeholder {
+  color: var(--dms-placeholder-color) !important;
+  opacity: 1 !important;
+}
+
+/* the most used options of a dropdown are listed first and carry a small star (src/utils/antdFrequentSelect.js) */
+.dms-frequent-option .ant-select-item-option-content::before {
+  content: "\2605";
+  color: #f59e0b;
+  font-size: 11px;
+  margin-right: 6px;
+}
+
+/* a disabled / read-only field stays a little softer, so it does not look like one that can be filled */
+input:disabled::placeholder,
+textarea:disabled::placeholder,
+.ant-input-disabled::placeholder,
+.ant-input-number-disabled .ant-input-number-input::placeholder,
+.ant-picker-disabled .ant-picker-input > input::placeholder,
+.ant-select-disabled .ant-select-selection-placeholder {
+  opacity: var(--dms-placeholder-disabled-opacity) !important;
 }
