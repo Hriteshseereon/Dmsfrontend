@@ -20,7 +20,6 @@ import {
   addPurchaseContract,
   getproductbyVendor,
   getProductsByCompany,
-  getPlantsByVendor,
   getPurchaseContractById,
   updatePurchaseContract,
   getVendorDetails,
@@ -135,6 +134,7 @@ export default function PurchaseSouda() {
   const [vendors, setVendors] = useState([]);
   const [selectedCompanyGroupId, setSelectedCompanyGroupId] = useState(null);
   // vendors / companies
+  // Plants of the supplier chosen in the form, for the Plant Name list: [{ id, name }]
   const [plants, setPlants] = useState([]);
   const [products, setProducts] = useState([]);
   const [selectedVendor, setSelectedVendor] = useState(null);
@@ -234,6 +234,26 @@ export default function PurchaseSouda() {
     return match ? parseInt(match[1], 10) : 0;
   };
 
+  // Plants of a supplier for the Plant Name list. `currentId` / `currentName` = the plant already saved on the
+  // contract: it stays in the list even when it is no longer one of the supplier's plants, so the field never
+  // shows a bare id. A failed call leaves just that plant (the contract can still be opened).
+  const loadSupplierPlants = async (vendorId, currentId, currentName) => {
+    let list = [];
+    try {
+      const detail = vendorId ? await getVendorDetails(vendorId) : null;
+      list = (detail?.plants || []).map((p) => ({
+        id: p.id,
+        name: p.plant_name || p.name || "",
+      }));
+    } catch (error) {
+      console.error("Failed to load plants of the supplier", error);
+    }
+    if (currentId && !list.some((p) => String(p.id) === String(currentId))) {
+      list.push({ id: currentId, name: currentName || "" });
+    }
+    return list;
+  };
+
   const fetchPurchaseContracts = async () => {
     try {
       setLoading(true);
@@ -286,8 +306,7 @@ export default function PurchaseSouda() {
       const productRes = await getProductsByCompany(res.company_group_id);
       setProducts(productRes?.products || []);
 
-      const plantRes = await getPlantsByVendor(res.vendor);
-      setPlants(plantRes || []);
+      setPlants(await loadSupplierPlants(res.vendor, res.plant, res.plant_name));
 
       const items =
         (res.items || [])
@@ -461,6 +480,8 @@ export default function PurchaseSouda() {
       setLoading(true);
 
       const res = await getPurchaseContractById(record.key);
+
+      setPlants(await loadSupplierPlants(res.vendor, res.plant, res.plant_name));
 
       const items =
         (res.items || [])
@@ -1412,12 +1433,19 @@ export default function PurchaseSouda() {
 
                     console.log("VENDOR DETAILS", detail);
 
+                    // Plant Name list = the plants of this supplier; the first one is pre-selected, the user can change it
+                    const supplierPlants = (detail?.plants || []).map((p) => ({
+                      id: p.id,
+                      name: p.plant_name || p.name || "",
+                    }));
+                    setPlants(supplierPlants);
+
                     form.setFieldsValue({
                       company_group_name: detail?.company_group_name || "",
 
-                      plant: detail?.plants?.[0]?.id || null,
+                      plant: supplierPlants[0]?.id || null,
 
-                      plant_name: detail?.plants?.[0]?.plant_name || "",
+                      plant_name: supplierPlants[0]?.name || "",
                     });
 
                     setSelectedCompanyGroupId(detail?.company_group_id || null);
@@ -1435,8 +1463,8 @@ export default function PurchaseSouda() {
                     }, 100);
                     form.setFieldsValue({
                       company_group_name: detail?.company_group_name || "",
-                      plant: detail?.plants?.[0]?.id || null,
-                      plant_name: detail?.plants?.[0]?.plant_name || "",
+                      plant: supplierPlants[0]?.id || null,
+                      plant_name: supplierPlants[0]?.name || "",
 
                       items: [
                         {
@@ -1466,11 +1494,39 @@ export default function PurchaseSouda() {
             </Form.Item>
           </Col>
           <Col span={3}>
-            <Form.Item label="Plant Name" name="plant_name">
-              <Input disabled />
+            {/* The plants of the chosen supplier. A contract that lost its plant shows an empty list here: pick it and Update */}
+            <Form.Item
+              label="Plant Name"
+              name="plant"
+              rules={[
+                {
+                  required: !disabled && plants.length > 0,
+                  message: "Select Plant",
+                },
+              ]}
+            >
+              <Select
+                placeholder="Select Plant"
+                showSearch
+                optionFilterProp="label"
+                disabled={disabled || isViewModalOpen}
+                onChange={(plantId) =>
+                  form.setFieldsValue({
+                    plant_name:
+                      plants.find((p) => String(p.id) === String(plantId))
+                        ?.name || "",
+                  })
+                }
+              >
+                {plants.map((p) => (
+                  <Select.Option key={p.id} value={p.id} label={p.name}>
+                    {p.name}
+                  </Select.Option>
+                ))}
+              </Select>
             </Form.Item>
           </Col>
-          <Form.Item name="plant" hidden>
+          <Form.Item name="plant_name" hidden>
             <Input />
           </Form.Item>
           <Col span={3}>
@@ -1712,6 +1768,7 @@ export default function PurchaseSouda() {
             className="bg-amber-500! hover:bg-amber-600! border-none!"
             onClick={() => {
               addForm.resetFields();
+              setPlants([]);
               // initialize an empty item row
               addForm.setFieldsValue({
                 status: "Pending",

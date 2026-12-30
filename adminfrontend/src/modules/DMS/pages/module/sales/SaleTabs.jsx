@@ -114,7 +114,12 @@ export default function SaleTabs() {
   });
 
   return (
-    <div className="p-2 mt-4 h-[625px] w-full overflow-auto rounded">
+    // Fills the screen down to the bottom edge: 5.25rem = the 60px under the navbar + mt-4 (16px) + a small gap.
+    // A fixed height (it was 625px) left the lower part of taller screens empty and cut the table in half.
+    <div
+      className="p-2 mt-4 w-full overflow-auto rounded"
+      style={{ height: "calc(100vh - 5.25rem)" }}
+    >
       <h1 className="text-2xl font-bold text-amber-800 mb-0">Sales Module</h1>
       <p className="text-amber-700 mb-3">Manage your sales operations and contracts</p>
       {visibleTabs.length > 0 ? (
