@@ -14,6 +14,7 @@ import {
   Modal,
   Form,
   Select,
+  Alert,
   InputNumber,
   DatePicker,
   Row,
@@ -135,6 +136,11 @@ export default function SalesSouda() {
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  // true when the edit window was opened with the Approve button of a Pending contract
+  const [isApproving, setIsApproving] = useState(false);
+  // Approve button: the Status list (Pending / Approved / Rejected) of the edit window is opened for the user
+  const [editStatusOpen, setEditStatusOpen] = useState(false);
+  const editStatusRef = useRef(null);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [customers, setCustomers] = useState([]);
@@ -161,6 +167,11 @@ export default function SalesSouda() {
   const contractDateRef = useRef(null);
   const validFromRef = useRef();
   const validToRef = useRef();
+
+  useEffect(() => {
+    // the opened Status list can be used with the arrow keys + Enter at once
+    if (editStatusOpen) editStatusRef.current?.focus();
+  }, [editStatusOpen]);
 
   const editPlantRef = useRef(null);
   const editBrokerRef = useRef(null);
@@ -881,7 +892,7 @@ export default function SalesSouda() {
       console.error("Failed to fetch contract details", err);
     }
   };
-  const openEdit = async (record) => {
+  const openEdit = async (record, { approving = false } = {}) => {
     try {
       const contract = await getSalesContractById(record.key);
 
@@ -903,7 +914,13 @@ export default function SalesSouda() {
 
       setSelectedRecord(mapped);
 
-      editForm.setFieldsValue(mapped);
+      // Approve button: only a contract that is still Pending is put up for approval - its Status is already
+      // Approved, the user checks the contract and saves it (or picks Rejected / keeps Pending)
+      const putUnderApproval = approving && contract.status === "Pending";
+      editForm.setFieldsValue(
+        putUnderApproval ? { ...mapped, status: "Approved" } : mapped,
+      );
+      setIsApproving(putUnderApproval);
 
       setIsEditModalOpen(true);
     } catch (err) {
@@ -920,15 +937,9 @@ export default function SalesSouda() {
 
     setIsExtendModalOpen(true);
   };
-  const handleApprove = async (record) => {
-    await updateSalesContract(record.key, {
-      status: "Approved",
-    });
-
-    message.success("Approved");
-
-    fetchSalesContracts();
-  };
+  // Approve button: opens the edit window (Status already Approved, its list open). The contract is approved only
+  // when the user saves it, closing the window leaves it Pending.
+  const handleApprove = (record) => openEdit(record, { approving: true });
   const handleCancel = async (record) => {
     await updateSalesContract(record.key, {
       status: "Cancelled",
@@ -2336,11 +2347,16 @@ export default function SalesSouda() {
 
       const res = await updateSalesContract(selectedRecord.key, payload);
 
-      message.success("Sales Contract updated successfully");
+      message.success(
+        selectedRecord?.status !== "Approved" && values.status === "Approved"
+          ? "Sales Contract approved successfully"
+          : "Sales Contract updated successfully",
+      );
 
       await fetchSalesContracts();
 
       setIsEditModalOpen(false);
+      setIsApproving(false);
       editForm.resetFields();
       setSelectedRecord(null);
     } catch (err) {
@@ -3019,8 +3035,11 @@ export default function SalesSouda() {
           </span>
         }
         open={isEditModalOpen}
+        // Approve button: once the window is fully open, its Status list opens
+        afterOpenChange={(opened) => setEditStatusOpen(opened && isApproving)}
         onCancel={() => {
           setIsEditModalOpen(false);
+          setIsApproving(false);
           editForm.resetFields();
           setSelectedRecord(null);
           setEditItemDropdownIndex(null);
@@ -3036,6 +3055,14 @@ export default function SalesSouda() {
           onFinish={handleEditFinish}
           onValuesChange={handleEditValuesChange}
         >
+          {isApproving && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="This contract is waiting for approval. Check it, choose the Status (Approved or Rejected) and click Save Changes. Close this window to keep it Pending."
+            />
+          )}
           <Card
             size="small"
             style={{ marginBottom: 12, border: "1px solid #FDE68A" }}
@@ -3300,7 +3327,15 @@ export default function SalesSouda() {
                   name="status"
                   rules={[{ required: true }]}
                 >
-                  <Select placeholder="Select Status">
+                  <Select
+                    ref={editStatusRef}
+                    placeholder="Select Status"
+                    // controlled only while the Approve button keeps the list open; otherwise it opens / closes by itself
+                    open={editStatusOpen || undefined}
+                    onOpenChange={(isOpen) => {
+                      if (!isOpen) setEditStatusOpen(false);
+                    }}
+                  >
                     {salesSoudaJSONModified2.statusOptions.map((s) => (
                       <Select.Option key={s} value={s}>
                         {s}
@@ -3474,6 +3509,7 @@ export default function SalesSouda() {
               className="border-amber-400! text-amber-700! hover:bg-amber-100!"
               onClick={() => {
                 setIsEditModalOpen(false);
+                setIsApproving(false);
                 editForm.resetFields();
                 setSelectedRecord(null);
                 setEditItemDropdownIndex(null);

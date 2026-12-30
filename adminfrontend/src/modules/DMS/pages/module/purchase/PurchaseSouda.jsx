@@ -142,6 +142,9 @@ export default function PurchaseSouda() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   // true when the edit window was opened with the Approve button of a Pending contract
   const [isApproving, setIsApproving] = useState(false);
+  // Approve button: the Status list (Pending / Approved / Rejected) of the edit window is opened for the user
+  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
+  const statusSelectRef = useRef(null);
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const currentOrgId = useSessionStore.getState();
@@ -160,6 +163,11 @@ export default function PurchaseSouda() {
   const [extendForm] = Form.useForm();
   const [isExtendModalOpen, setIsExtendModalOpen] = useState(false);
   const [selectedContract, setSelectedContract] = useState(null);
+
+  useEffect(() => {
+    // the opened Status list can be used with the arrow keys + Enter at once
+    if (statusDropdownOpen) statusSelectRef.current?.focus();
+  }, [statusDropdownOpen]);
 
   useEffect(() => {
     fetchDropdownData();
@@ -515,7 +523,7 @@ export default function PurchaseSouda() {
       setLoading(false);
     }
   };
-  // Approve button: opens the same edit window (Status already set to Approved).
+  // Approve button: opens the same edit window (Status already set to Approved, its list open).
   // The contract is approved only when the user saves it, closing the window leaves it Pending.
   const handleApprove = (record) => handleEditClick(record, { approving: true });
 
@@ -1376,7 +1384,8 @@ export default function PurchaseSouda() {
     </Form.List>
   );
   // ---------- Combined form content (Basic Info, Items, Tax) ----------
-  const RenderFormBody = ({ form, disabled = false }) => (
+  // statusDropdown ({ open, onClose }): only the edit window of the Approve button passes it, to keep the Status list open
+  const RenderFormBody = ({ form, disabled = false, statusDropdown }) => (
     <>
       <Card
         size="small"
@@ -1560,7 +1569,13 @@ export default function PurchaseSouda() {
               rules={[{ required: true }]}
             >
               <Select
+                ref={statusDropdown ? statusSelectRef : undefined}
                 placeholder="Select Status"
+                // controlled only while the Approve button keeps the list open; otherwise the Select opens / closes by itself
+                open={statusDropdown?.open || undefined}
+                onOpenChange={(isOpen) => {
+                  if (!isOpen) statusDropdown?.onClose();
+                }}
                 disabled={
                   disabled ||
                   isAddModalOpen ||
@@ -1806,6 +1821,8 @@ export default function PurchaseSouda() {
           </span>
         }
         open={isEditModalOpen}
+        // Approve button: once the window is fully open, its Status list opens
+        afterOpenChange={(opened) => setStatusDropdownOpen(opened && isApproving)}
         onCancel={() => {
           editForm.resetFields();
           setIsEditModalOpen(false);
@@ -1823,7 +1840,7 @@ export default function PurchaseSouda() {
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message="This contract is waiting for approval. Check it, then click Update to approve it. Close this window to keep it Pending."
+              message="This contract is waiting for approval. Check it, choose the Status (Approved or Rejected) and click Update. Close this window to keep it Pending."
             />
           )}
           {selectedRecord?.status === "Approved" && (
@@ -1834,7 +1851,14 @@ export default function PurchaseSouda() {
               message="This contract is approved. You can correct the dates, qty and rate. Qty cannot go below what purchase invoices have already used, and an item that an invoice used cannot be removed."
             />
           )}
-          <RenderFormBody form={editForm} disabled={false} />
+          <RenderFormBody
+            form={editForm}
+            disabled={false}
+            statusDropdown={{
+              open: statusDropdownOpen,
+              onClose: () => setStatusDropdownOpen(false),
+            }}
+          />
 
           <div className="flex justify-end gap-2 mt-4">
             <Button onClick={() => setIsEditModalOpen(false)}>Cancel</Button>

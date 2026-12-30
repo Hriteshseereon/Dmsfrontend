@@ -172,6 +172,14 @@ const getCustomerBusinessName = (c) => {
 // its Vehicle No is typed by hand instead of picked from the Vehicle Master
 const isOneTimeTransport = (name) => /one[\s_-]*time/i.test(String(name || ""));
 
+// List view: a broker / transport is shown by its first name only ("Rajesh Kumar Mohanty" -> "Rajesh"), so the
+// column stays narrow; the full name is in the hover title. A leading M/S, Mr., Dr. ... is not a name, it is skipped.
+const NAME_PREFIX = /^(m\/s|mr|mrs|ms|miss|dr)\.?$/i;
+const firstNameOf = (name) => {
+  const words = String(name || "").trim().split(/\s+/).filter(Boolean);
+  return words.find((w) => !NAME_PREFIX.test(w)) || words[0] || "";
+};
+
 const isIntraStateGst = (gstNo) => {
   if (!gstNo) return true;
   const cleanGst = String(gstNo).trim();
@@ -1814,12 +1822,13 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Invoice No</span>,
       dataIndex: "sale_invoice_number",
+      // "AUM-HAL-H-00001-26/27": the number must stay on ONE line (the browser would break it at the "-" and "/")
       render: (val, r) => (
-        <span className="font-bold text-gray-900">
+        <span className="font-bold text-gray-900" style={{ whiteSpace: "nowrap" }}>
           {val || r.invoice_no || "-"}
         </span>
       ),
-      width: 140,
+      width: 210,
     },
     {
       title: <span className="text-amber-700 font-semibold">Customer Name</span>,
@@ -1844,13 +1853,13 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "broker_name",
-      // the whole name, on as many lines as it needs
+      // first name only (the full name is the hover title)
       render: (val) => (
-        <span title={val || undefined} style={{ whiteSpace: "normal", wordBreak: "break-word" }}>
-          {val || "-"}
+        <span title={val || undefined} style={{ whiteSpace: "nowrap" }}>
+          {firstNameOf(val) || "-"}
         </span>
       ),
-      width: 200,
+      width: 110,
     },
     {
       title: <span className="text-amber-700 font-semibold">Vehicle No</span>,
@@ -1865,8 +1874,13 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Transport Name</span>,
       dataIndex: "transport_name",
-      render: (val) => val || "-",
-      width: 140,
+      // first name only (the full name is the hover title)
+      render: (val) => (
+        <span title={val || undefined} style={{ whiteSpace: "nowrap" }}>
+          {firstNameOf(val) || "-"}
+        </span>
+      ),
+      width: 120,
     },
     {
       title: <span className="text-amber-700 font-semibold">Total Qty</span>,
@@ -2114,7 +2128,7 @@ export default function SaleInvoice() {
           rowKey={(r) => r.id || r.sale_invoice_id || r.sale_invoice_number}
           pagination={{ pageSize: 10, showSizeChanger: true }}
           className="border-amber-100"
-          scroll={{ x: 1600 }}
+          scroll={{ x: columns.reduce((sum, c) => sum + (c.width || 0), 0) }}
         />
       </div>
 
