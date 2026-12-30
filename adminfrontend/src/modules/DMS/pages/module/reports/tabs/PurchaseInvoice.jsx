@@ -10,6 +10,8 @@ import {
   FileExcelOutlined,
 } from "@ant-design/icons";
 import { getAveragePendingContractReport } from "../../../../../../api/reports";
+import { getFYDateRange, getCurrentFinancialYear } from "../../../../../../utils/financialYear";
+import { useSelectedFinancialYear } from "../../../../../../utils/financialYearValidation";
 
 /* ---------------- EMPTY REPORT (shown only until the first answer of the API comes) ---------------- */
 const EMPTY_REPORT = {
@@ -20,32 +22,55 @@ const EMPTY_REPORT = {
   grand_total: null,
 };
 
+// "All" is a real choice of the four filter lists. Nothing chosen (placeholder "Select") means all as well.
+const ALL = "all";
+const pickFilter = (value) => (!value || value === ALL ? undefined : value);
+
+// "From dt." always starts on the first day of the financial year (1 April) of the year chosen at the top of the app
+const fyStartDate = (fy) =>
+  dayjs(getFYDateRange(fy || getCurrentFinancialYear()).start).format("YYYY-MM-DD");
+
+const defaultFilters = (fy) => ({
+  from_date: fyStartDate(fy),
+  as_on_date: dayjs().format("YYYY-MM-DD"),
+  company_group: "",
+  vendor_id: "",
+  flavour: "",
+  depot: "",
+});
+
+const DATE_FORMAT = "DD-MM-YYYY"; // as shown everywhere else in the app (the filters are sent as YYYY-MM-DD)
+
 /* ---------------- COMPONENT ---------------- */
 const PurchaseInvoice = () => {
+  const selectedFY = useSelectedFinancialYear();
   const [reportData, setReportData] = useState(EMPTY_REPORT);
   const [loading, setLoading] = useState(false);
   const [filterOptions, setFilterOptions] = useState(EMPTY_REPORT.filter_options);
 
-  const [filters, setFilters] = useState({
-    as_on_date: dayjs().format("YYYY-MM-DD"),
-    company_group: "",
-    vendor_id: "",
-    flavour: "",
-    depot: "",
-  });
+  const [filters, setFilters] = useState(() => defaultFilters(selectedFY));
 
   // The report lists, per item, the quantity of the purchase / sale contracts that is still pending (not yet used in
   // an invoice) as on the selected date - see reports/services/average_pending_contract.py in the backend.
   const fetchReport = useCallback(
     async (appliedFilters = filters) => {
+      if (
+        appliedFilters.from_date &&
+        appliedFilters.as_on_date &&
+        appliedFilters.from_date > appliedFilters.as_on_date
+      ) {
+        message.warning("From date cannot be after the As on date.");
+        return;
+      }
       setLoading(true);
       try {
         const res = await getAveragePendingContractReport({
+          from_date: appliedFilters.from_date || undefined,
           as_on_date: appliedFilters.as_on_date || dayjs().format("YYYY-MM-DD"),
-          company_group: appliedFilters.company_group || undefined,
-          vendor_id: appliedFilters.vendor_id || undefined,
-          flavour: appliedFilters.flavour || undefined,
-          depot: appliedFilters.depot || undefined,
+          company_group: pickFilter(appliedFilters.company_group),
+          vendor_id: pickFilter(appliedFilters.vendor_id),
+          flavour: pickFilter(appliedFilters.flavour),
+          depot: pickFilter(appliedFilters.depot),
         });
 
         setReportData({ ...EMPTY_REPORT, ...res });
@@ -66,18 +91,16 @@ const PurchaseInvoice = () => {
     [filters]
   );
 
+  // First load, and again when the financial year at the top is changed: "From dt." = first day of that year
   useEffect(() => {
-    fetchReport();
-  }, []);
+    const next = { ...filters, from_date: fyStartDate(selectedFY) };
+    setFilters(next);
+    fetchReport(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFY]);
 
   const handleReset = () => {
-    const defaultState = {
-      as_on_date: dayjs().format("YYYY-MM-DD"),
-      company_group: "",
-      vendor_id: "",
-      flavour: "",
-      depot: "",
-    };
+    const defaultState = defaultFilters(selectedFY);
     setFilters(defaultState);
     fetchReport(defaultState);
   };
@@ -103,7 +126,9 @@ const PurchaseInvoice = () => {
     const rows = [];
     rows.push([`"${reportData.company_name || "AUM AGRO ASSOCIATES PRIVATE LIMITED"}"`]);
     rows.push([`"${reportData.report_title || "AVERAGE PENDING CONTRACT REPORT"}"`]);
-    rows.push([`"AS ON DT: ${filters.as_on_date || reportData.as_on_date || ""}"`]);
+    const showDate = (value) => (value ? dayjs(value).format(DATE_FORMAT) : "");
+    rows.push([`"FROM DT: ${showDate(filters.from_date || reportData.from_date)}"`]);
+    rows.push([`"AS ON DT: ${showDate(filters.as_on_date || reportData.as_on_date)}"`]);
     rows.push([]);
 
     rows.push([
@@ -196,7 +221,7 @@ const PurchaseInvoice = () => {
 
       {/* ---------------- FILTER BAR ---------------- */}
       <div className="border border-amber-300 rounded-lg p-4 shadow-sm bg-white">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
           {/* COMPANY GROUP */}
           <div>
             <label className="block text-xs font-bold text-amber-900 mb-1">
@@ -205,11 +230,12 @@ const PurchaseInvoice = () => {
             <Select
               value={filters.company_group || undefined}
               onChange={(val) => setFilters({ ...filters, company_group: val || "" })}
-              placeholder="SELECT / ALL"
+              placeholder="Select"
               allowClear
+              frequentFirst={false}
               className="w-full border-amber-300 text-sm"
               options={[
-                { value: "", label: "SELECT / ALL" },
+                { value: ALL, label: "All" },
                 ...(filterOptions?.company_groups || []).map((g) => ({
                   value: g.id || g.name,
                   label: g.name,
@@ -226,11 +252,12 @@ const PurchaseInvoice = () => {
             <Select
               value={filters.vendor_id || undefined}
               onChange={(val) => setFilters({ ...filters, vendor_id: val || "" })}
-              placeholder="SELECT / ALL"
+              placeholder="Select"
               allowClear
+              frequentFirst={false}
               className="w-full border-amber-300 text-sm"
               options={[
-                { value: "", label: "SELECT / ALL" },
+                { value: ALL, label: "All" },
                 ...(filterOptions?.vendors || []).map((v) => ({
                   value: v.id || v.name,
                   label: v.name,
@@ -247,11 +274,12 @@ const PurchaseInvoice = () => {
             <Select
               value={filters.flavour || undefined}
               onChange={(val) => setFilters({ ...filters, flavour: val || "" })}
-              placeholder="SELECT / ALL"
+              placeholder="Select"
               allowClear
+              frequentFirst={false}
               className="w-full border-amber-300 text-sm"
               options={[
-                { value: "", label: "SELECT / ALL" },
+                { value: ALL, label: "All" },
                 ...(filterOptions?.flavours || []).map((f) => ({
                   value: f.name || f.id,
                   label: f.name,
@@ -268,16 +296,36 @@ const PurchaseInvoice = () => {
             <Select
               value={filters.depot || undefined}
               onChange={(val) => setFilters({ ...filters, depot: val || "" })}
-              placeholder="SELECT / ALL"
+              placeholder="Select"
               allowClear
+              frequentFirst={false}
               className="w-full border-amber-300 text-sm"
               options={[
-                { value: "", label: "SELECT / ALL" },
+                { value: ALL, label: "All" },
                 ...(filterOptions?.depots || []).map((d) => ({
                   value: d.id || d.name,
                   label: d.name,
                 })),
               ]}
+            />
+          </div>
+
+          {/* FROM DT. (starts on the first day of the financial year) */}
+          <div>
+            <label className="block text-xs font-bold text-amber-900 mb-1">
+              FROM DT.:
+            </label>
+            <DatePicker
+              value={filters.from_date ? dayjs(filters.from_date) : null}
+              onChange={(date) =>
+                setFilters({ ...filters, from_date: date ? date.format("YYYY-MM-DD") : "" })
+              }
+              disabledDate={(d) =>
+                !!d && !!filters.as_on_date && d.isAfter(dayjs(filters.as_on_date), "day")
+              }
+              format={DATE_FORMAT}
+              allowClear={false}
+              className="w-full border-amber-400 text-sm"
             />
           </div>
 
@@ -288,10 +336,13 @@ const PurchaseInvoice = () => {
             </label>
             <DatePicker
               value={filters.as_on_date ? dayjs(filters.as_on_date) : null}
-              onChange={(date, dateString) =>
-                setFilters({ ...filters, as_on_date: dateString || "" })
+              onChange={(date) =>
+                setFilters({ ...filters, as_on_date: date ? date.format("YYYY-MM-DD") : "" })
               }
-              format="YYYY-MM-DD"
+              disabledDate={(d) =>
+                !!d && !!filters.from_date && d.isBefore(dayjs(filters.from_date), "day")
+              }
+              format={DATE_FORMAT}
               allowClear={false}
               className="w-full border-amber-400 text-sm"
             />
