@@ -41,6 +41,15 @@ const defaultFilters = (fy) => ({
 
 const DATE_FORMAT = "DD-MM-YYYY"; // as shown everywhere else in the app (the filters are sent as YYYY-MM-DD)
 
+// The "Empty Carton" group (also written "Empty Cartoon") is always the last group, after Group A, B, C, D ...
+// The backend sends it last too; this keeps it there when an older backend answers (the other groups keep their order).
+const EMPTY_CARTON_RE = /empty\s*cart/i;
+const emptyCartonLast = (groups) => {
+  const list = Array.isArray(groups) ? groups : [];
+  const isCarton = (g) => EMPTY_CARTON_RE.test(g?.group_name || "");
+  return [...list.filter((g) => !isCarton(g)), ...list.filter(isCarton)];
+};
+
 /* ---------------- COMPONENT ---------------- */
 const PurchaseInvoice = () => {
   const selectedFY = useSelectedFinancialYear();
@@ -73,7 +82,7 @@ const PurchaseInvoice = () => {
           depot: pickFilter(appliedFilters.depot),
         });
 
-        setReportData({ ...EMPTY_REPORT, ...res });
+        setReportData({ ...EMPTY_REPORT, ...res, groups: emptyCartonLast(res?.groups) });
         if (res?.filter_options) {
           setFilterOptions((prev) => ({ ...prev, ...res.filter_options }));
         }
