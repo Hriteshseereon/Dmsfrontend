@@ -157,6 +157,16 @@
   font-weight: 600;
 }
 
+/* Purchase Invoice - rate list: a souda whose contract is already expired is shaded light pink.
+   !important: antd paints the hovered / selected option with its own background. */
+.ant-select-item-option.rate-option-expired {
+  background-color: #ffe4e6 !important;
+}
+.ant-select-item-option.rate-option-expired.ant-select-item-option-active,
+.ant-select-item-option.rate-option-expired.ant-select-item-option-selected {
+  background-color: #fecdd3 !important;
+}
+
 /* ------------------------
    Placeholder text of the form fields
    ------------------------

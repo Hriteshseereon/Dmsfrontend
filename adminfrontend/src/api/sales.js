@@ -441,6 +441,19 @@ export const getPhysicalStockAvailability = async (params = {}) => {
   return res.data;
 };
 
+// LR No of the purchase (stock received at In-Transit) that brought a vehicle; { found, lr_no, lr_date, invoice_no }
+export const getLrForVehicle = async (vehicleNo, transportName) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/sales/invoices/lr-for-vehicle/", {
+    params: {
+      organisation: currentOrgId,
+      vehicle_no: vehicleNo,
+      ...(transportName ? { transport_name: transportName } : {}),
+    },
+  });
+  return res.data;
+};
+
 export const getSaleInvoiceIntransitVehicles = async (params = {}) => {
   const { currentOrgId } = useSessionStore.getState();
   const queryParams = typeof params === "object" ? params : { customer_id: params };
