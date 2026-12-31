@@ -36,6 +36,7 @@ import {
 } from "../../../../../../../api/customer";
 import { DatePicker } from "antd";
 import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
+import StackedNames from "../../../../../../../components/common/StackedNames";
 import { useAuth } from "../../../../../../../context/AuthContext";
 import dayjs from "dayjs";
 
@@ -579,6 +580,7 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">Customer Code</span>
       ),
       dataIndex: "customer_code",
+      width: 110,
       sorter: compareCustomerCode,
       defaultSortOrder: "ascend",
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
@@ -588,6 +590,7 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">Business Name</span>
       ),
       dataIndex: "business_name",
+      width: 150,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
@@ -595,16 +598,20 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">Customer Name</span>
       ),
       dataIndex: "customer_name",
-      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+      width: 235,
+      // several partners typed in one name ("A, B") are shown one under the other
+      render: (text) => <StackedNames value={text} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Place/City</span>,
       dataIndex: "city",
+      width: 110,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Mobile No</span>,
       dataIndex: "mobile_number",
+      width: 100,
       // Mobile Number is the mandatory field of the form; Phone Number is optional. Records that
       // came from the customer sign-up only have phone/whatsapp, so fall back to those.
       render: (_, record) => (
@@ -621,16 +628,19 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">WhatsApp Number</span>
       ),
       dataIndex: "whatsapp_number",
+      width: 105,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">GST Number</span>,
       dataIndex: "gst_number",
+      width: 140,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">PAN Number</span>,
       dataIndex: "pan_number",
+      width: 105,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
@@ -638,11 +648,13 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">Aadhar Number</span>
       ),
       dataIndex: "aadhaar_number",
+      width: 120,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">FSSAI Number</span>,
       dataIndex: "fssai_number",
+      width: 125,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
@@ -652,6 +664,7 @@ export default function CustomerTab() {
         </span>
       ),
       dataIndex: "license_number",
+      width: 120,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
@@ -659,15 +672,20 @@ export default function CustomerTab() {
         <span className="text-amber-700 font-semibold">Customer Type</span>
       ),
       dataIndex: "customer_type",
+      width: 105,
       render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
       dataIndex: "status",
+      width: 75,
       render: (_, record) => <ApprovalStatusTag record={record} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
+      width: 90,
+      // Actions and Password stay in view while the rest of the table scrolls sideways
+      fixed: "right",
       render: (_, record) => (
         <div className="flex gap-3">
           <EyeOutlined
@@ -695,6 +713,8 @@ export default function CustomerTab() {
     },
     {
       title: <span className="text-amber-700 font-semibold">Password</span>,
+      width: 85,
+      fixed: "right",
       render: (_, record) => {
         const partnerId = record.customer_id || record.id;
         return (
@@ -716,6 +736,7 @@ export default function CustomerTab() {
       },
     },
   ];
+  const tableScrollX = columns.reduce((sum, c) => sum + (c.width || 0), 0);
 
   const filteredData = getFilteredData();
 
@@ -779,7 +800,8 @@ export default function CustomerTab() {
           pagination={false}
           rowClassName="hover:bg-amber-50"
           loading={loading}
-          scroll={{ x: "max-content" }}
+          tableLayout="fixed"
+          scroll={{ x: tableScrollX }}
         />
       </div>
 

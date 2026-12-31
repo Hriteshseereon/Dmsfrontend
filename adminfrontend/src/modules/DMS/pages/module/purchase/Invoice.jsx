@@ -81,6 +81,11 @@ const parseApiDate = (value) => {
   let d = dayjs(value, "DD-MM-YYYY", true);
   if (d.isValid()) return d;
 
+  // The Rate (Souda) list sends the contract date as DD/MM/YYYY (30/04/2026). Without this the fallback below reads
+  // it as MM/DD: 30/04/2026 was no date at all (blank) and 01/05/2026 became 05-01-2026.
+  d = dayjs(value, "DD/MM/YYYY", true);
+  if (d.isValid()) return d;
+
   d = dayjs(value, "DD-MM-YYYY HH:mm:ss", true);
   if (d.isValid()) return d;
 
@@ -127,10 +132,10 @@ const withNoWrap = (cols) =>
 
 // Column widths of the item rows (header, rows and total row share them). minmax(0, ...) lets every column
 // shrink with the window so the whole row fits on one line; Net Wt (Kg) is wide enough for "20000.000",
-// while Rate Selection, Taxable Amt and Total Amount are kept compact.
+// while Item Name is wide and Rate (Souda), Taxable Amt and Total Amount are kept compact.
 // Order: item | avail qty | invoice qty | unit | net wt | gst % | rate | taxable | sgst | cgst | igst | total | action
 const ITEM_GRID_COLUMNS =
-  "minmax(0,2.4fr) minmax(0,0.7fr) minmax(0,0.85fr) minmax(0,0.65fr) minmax(0,1.25fr) minmax(0,0.55fr) minmax(0,1.15fr) minmax(0,1.05fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,0.85fr) minmax(0,1.15fr) 56px";
+  "minmax(0,3fr) minmax(0,0.7fr) minmax(0,0.85fr) minmax(0,0.65fr) minmax(0,1.15fr) minmax(0,0.55fr) minmax(0,0.95fr) minmax(0,1fr) minmax(0,0.8fr) minmax(0,0.8fr) minmax(0,0.8fr) minmax(0,1.1fr) 56px";
 
 // LR numbers are written like "SR/HLD/0001" - in By Contract mode the field starts with the prefix
 // and the user only types the number after it.
@@ -151,6 +156,12 @@ const lrPrefixFromSerial = (serial) => {
 };
 // A value that is only a prefix ("LR/BHD/") means no number was entered yet.
 const isBareLrPrefix = (value) => /\/$/.test(String(value || "").trim());
+
+// LR numbers are written with 4 digits (SR/HLD/0053): a typed 53 or 053 becomes 0053
+const padLrNo = (value) => {
+  const m = String(value || "").trim().match(/^(.*\/)(\d{1,3})$/);
+  return m ? `${m[1]}${m[2].padStart(4, "0")}` : value;
+};
 
 // Item weights are held in Ton. 6 decimals keeps the grams while calculating (shown in Kg as 0.000);
 // the server columns accept only 3 Ton decimals, so the payload is rounded to that.
@@ -275,6 +286,27 @@ export default function PurchaseInvoice() {
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
+  // Supplier Name: its list opens by itself when the Add New form has opened
+  const supplierSelectRef = useRef(null);
+  const [supplierOpen, setSupplierOpen] = useState(false);
+  // The LR No as it was when the cursor came in: it is made 4 digits (0053) only when the user changed it
+  const lrFocusValueRef = useRef("");
+  // Enter moves on when it is RELEASED, and only in the field where it was PRESSED. Picking a list option with Enter
+  // moves the cursor on after a moment, and the key-up of that same Enter used to land on the next field and push
+  // the cursor one field too far (e.g. Vehicle No -> E-waybill Date, skipping E-waybill No).
+  const enterDownRef = useRef({});
+  const enterDown = (key) => (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      enterDownRef.current[key] = true;
+    }
+  };
+  const enterUp = (key, e) => {
+    if (e.key !== "Enter") return false;
+    const pressedHere = Boolean(enterDownRef.current[key]);
+    enterDownRef.current[key] = false;
+    return pressedHere;
+  };
   // Counts supplier changes so a slow "next LR No" answer for an earlier supplier is ignored
   const lrFetchSeqRef = useRef(0);
   const lrDateRef = useRef(null);
@@ -372,7 +404,19 @@ export default function PurchaseInvoice() {
         set.add(String(d.transport_name).trim());
       }
     });
-    return Array.from(set).map((tName) => ({ value: tName, label: tName }));
+    // The transporters used most in the invoices made so far come first, the rest keep their order
+    const used = {};
+    (data || []).forEach((d) => {
+      const name = String(d?.transport_name || "").trim();
+      if (name && name !== "-") used[name] = (used[name] || 0) + 1;
+    });
+    const names = Array.from(set);
+    const position = new Map(names.map((n, i) => [n, i]));
+    names.sort(
+      (a, b) =>
+        (used[b] || 0) - (used[a] || 0) || position.get(a) - position.get(b),
+    );
+    return names.map((tName) => ({ value: tName, label: tName }));
   }, [transportersList, availableVehicles, data]);
 
   // Helper to determine if an invoice has all 3 required elements complete:
@@ -2960,6 +3004,16 @@ export default function PurchaseInvoice() {
           </div>
         }
         open={modalOpen}
+        // Once the form has opened (its animation done) a NEW invoice starts on the Supplier Name with its list open;
+        // opening an existing invoice does not
+        afterOpenChange={(opened) => {
+          if (opened && !editingId) {
+            supplierSelectRef.current?.focus();
+            setSupplierOpen(true);
+          } else if (!opened) {
+            setSupplierOpen(false);
+          }
+        }}
         onCancel={() => {
           setModalOpen(false);
           setEditingId(null);
@@ -3054,6 +3108,10 @@ export default function PurchaseInvoice() {
                   rules={[{ required: true, message: "Supplier is required" }]}
                 >
                   <Select
+                    ref={supplierSelectRef}
+                    // Add New: the supplier list is already open, nothing to click first
+                    open={supplierOpen}
+                    onDropdownVisibleChange={setSupplierOpen}
                     placeholder="Select Supplier"
                     showSearch
                     optionFilterProp="children"
@@ -3132,11 +3190,20 @@ export default function PurchaseInvoice() {
                     ref={lrNoRef}
                     // Moves on when Enter is RELEASED: the key-up must not land on the date box, which
                     // already holds today's date and would treat it as "date complete" and skip ahead.
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.preventDefault();
-                    }}
+                    onKeyDown={enterDown("lr")}
                     onKeyUp={(e) => {
-                      if (e.key === "Enter") lrDateRef.current?.focus();
+                      if (enterUp("lr", e)) lrDateRef.current?.focus();
+                    }}
+                    // 53 / 053 typed after the prefix is written as 0053
+                    onBlur={(e) => {
+                      const typed = e.target.value;
+                      if (
+                        invoiceCreationMode === "by_contract" &&
+                        typed !== lrFocusValueRef.current
+                      ) {
+                        const padded = padLrNo(typed);
+                        if (padded !== typed) form.setFieldsValue({ lr_no: padded });
+                      }
                     }}
                     disabled={invoiceCreationMode !== "by_contract"}
                     placeholder={
@@ -3146,6 +3213,7 @@ export default function PurchaseInvoice() {
                     // ("SR/HLD/", "LR/BHD/"...). Keep the prefix and put the cursor after it instead.
                     onFocus={(e) => {
                       const el = e.target;
+                      lrFocusValueRef.current = el.value;
                       if (
                         invoiceCreationMode === "by_contract" &&
                         /^[A-Za-z0-9 _-]+\//.test(String(el.value || ""))
@@ -3265,19 +3333,19 @@ export default function PurchaseInvoice() {
                         </Option>
                       ))}
                       {customTransporterInput &&
-                        !allKnownTransporters.some(
-                          (t) =>
-                            t.value.toLowerCase() ===
-                            customTransporterInput.toLowerCase(),
-                        ) && (
-                          <Option
-                            key={customTransporterInput}
-                            value={customTransporterInput}
-                            label={customTransporterInput}
-                          >
-                            Use "{customTransporterInput}"
-                          </Option>
-                        )}
+                      !allKnownTransporters.some(
+                        (t) =>
+                          t.value.toLowerCase() ===
+                          customTransporterInput.toLowerCase(),
+                      ) ? (
+                        <Option
+                          key={customTransporterInput}
+                          value={customTransporterInput}
+                          label={customTransporterInput}
+                        >
+                          Use "{customTransporterInput}"
+                        </Option>
+                      ) : null}
                     </Select>
                   ) : (
                     <Input
@@ -3322,11 +3390,9 @@ export default function PurchaseInvoice() {
                       disabled={!form.getFieldValue("vendor")}
                       // Enter moves on when released (key-up): E-waybill No itself moves on at Enter key-up, so
                       // advancing on key-down would carry straight through to E-waybill Date
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") e.preventDefault();
-                      }}
+                      onKeyDown={enterDown("vehicle")}
                       onKeyUp={(e) => {
-                        if (e.key === "Enter" && String(e.target.value || "").trim()) {
+                        if (enterUp("vehicle", e) && String(e.target.value || "").trim()) {
                           ewaybillNoRef.current?.focus();
                         }
                       }}
@@ -3425,11 +3491,9 @@ export default function PurchaseInvoice() {
                     // released key is not delivered to the date box (it may already hold a date).
                     // Enter moves on when RELEASED: E-waybill Date is already filled, and a key-up that
                     // lands on it would count as "date complete" and skip straight past it.
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.preventDefault();
-                    }}
+                    onKeyDown={enterDown("ewaybill")}
                     onKeyUp={(e) => {
-                      if (e.key === "Enter") {
+                      if (enterUp("ewaybill", e)) {
                         ewaybillDateRef.current?.focus();
                         return;
                       }
@@ -3485,16 +3549,14 @@ export default function PurchaseInvoice() {
                     // Enter also moves on when released: Invoice Date is already filled from LR Date
                     onKeyUp={(e) => {
                       if (
-                        e.key === "Enter" ||
+                        enterUp("invoice", e) ||
                         (/^\d$/.test(e.key) &&
                           /^\d{10}$/.test(String(e.target.value).trim()))
                       ) {
                         invoiceDateRef.current?.focus();
                       }
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") e.preventDefault();
-                    }}
+                    onKeyDown={enterDown("invoice")}
                   />
                 </Form.Item>
               </Col>
@@ -3632,7 +3694,7 @@ export default function PurchaseInvoice() {
                 <div className="text-center">Unit</div>
                 <div className="text-center">Net Wt (Kg)</div>
                 <div className="text-center">GST %</div>
-                <div className="text-left">Rate Selection (Soudas)</div>
+                <div className="text-left">Rate (Souda)</div>
                 <div className="text-center">Taxable Amt</div>
                 <div className="text-center">SGST</div>
                 <div className="text-center">CGST</div>
