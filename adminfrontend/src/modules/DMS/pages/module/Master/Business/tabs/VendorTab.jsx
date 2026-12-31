@@ -54,6 +54,7 @@ import {
   getStateIsoByName,
 } from "../../../../../../../utils/locationHelper";
 import { ApprovalStatusTag } from "../../../../../../../components/common/MasterApproval";
+import StackedNames from "../../../../../../../components/common/StackedNames";
 import { useAuth } from "../../../../../../../context/AuthContext";
 
 import { API_BASE_URL } from "@/utils/config";
@@ -584,21 +585,26 @@ export default function VendorTab() {
         <span className="text-amber-700 font-semibold">Supplier Name</span>
       ),
       key: "name",
-      render: (_, r) => cell(r.name || r.company_name),
+      width: 235,
+      // several partners typed in one name ("A, B") are shown one under the other
+      render: (_, r) => <StackedNames value={r.name || r.company_name} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Place/City</span>,
       key: "city",
+      width: 110,
       render: (_, r) => cell(primaryAddress(r).city),
     },
     {
       title: <span className="text-amber-700 font-semibold">State</span>,
       key: "state",
+      width: 100,
       render: (_, r) => cell(primaryAddress(r).state),
     },
     {
       title: <span className="text-amber-700 font-semibold">Contact No</span>,
       key: "contact_no",
+      width: 100,
       render: (_, r) =>
         cell(r.mobile_no_1 || r.phone_number || r.mobile_no_2),
     },
@@ -607,6 +613,7 @@ export default function VendorTab() {
         <span className="text-amber-700 font-semibold">WhatsApp Number</span>
       ),
       dataIndex: "whatsapp_number",
+      width: 105,
       render: (t) => cell(t),
     },
     {
@@ -616,6 +623,7 @@ export default function VendorTab() {
         </span>
       ),
       key: "contact_person_name",
+      width: 125,
       render: (_, r) =>
         cell(r.contact_person_details?.name || r.contact_person),
     },
@@ -626,36 +634,41 @@ export default function VendorTab() {
         </span>
       ),
       key: "contact_person_mobile",
+      width: 120,
       render: (_, r) =>
         cell(r.contact_person_details?.mobile_no || r.contact_person_no),
     },
     {
       title: <span className="text-amber-700 font-semibold">GST Number</span>,
       key: "gstin",
+      width: 140,
       render: (_, r) =>
         cell(r.business_details?.gstin || r.business_details?.gstin_no),
     },
     {
       title: <span className="text-amber-700 font-semibold">PAN Number</span>,
       key: "pan",
+      width: 105,
       render: (_, r) =>
         cell(r.business_details?.pan || r.business_details?.pan_no),
     },
     {
       title: <span className="text-amber-700 font-semibold">FSSAI Number</span>,
       key: "fssai_no",
+      width: 125,
       render: (_, r) => cell(r.business_details?.fssai_no),
     },
     {
       title: <span className="text-amber-700 font-semibold">Plant Name</span>,
       key: "plants",
+      width: 140,
       render: (_, r) => {
         const names = (r.plants || [])
           .map((p) => p.name || p.plant_name)
           .filter(Boolean)
           .join(", ");
         return (
-          <span className="text-amber-800 inline-block min-w-40 max-w-80 whitespace-normal">
+          <span className="text-amber-800">
             {names || "-"}
           </span>
         );
@@ -664,14 +677,19 @@ export default function VendorTab() {
     {
       title: <span className="text-amber-700 font-semibold">Supplier Type</span>,
       dataIndex: "company_type",
+      width: 105,
       render: (t) => cell(t),
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
+      width: 75,
       render: (_, r) => <ApprovalStatusTag record={r} />,
     },
     {
       title: <span className="text-amber-700 font-semibold">Actions</span>,
+      width: 90,
+      // stays in view while the rest of the table scrolls sideways
+      fixed: "right",
       render: (_, record) => (
         <div className="flex gap-3">
           <EyeOutlined
@@ -695,6 +713,7 @@ export default function VendorTab() {
       ),
     },
   ];
+  const tableScrollX = columns.reduce((sum, c) => sum + (c.width || 0), 0);
 
   // ── RENDER ────────────────────────────────────────────────────────────────
   return (
@@ -750,7 +769,8 @@ export default function VendorTab() {
           bordered
           pagination={false}
           rowClassName="hover:bg-amber-50"
-          scroll={{ x: "max-content" }}
+          tableLayout="fixed"
+          scroll={{ x: tableScrollX }}
         />
       </div>
 
