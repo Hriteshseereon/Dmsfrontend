@@ -697,7 +697,7 @@ export default function PurchaseIndent() {
       brokerName: contract.broker_id
         ? {
             value: contract.broker_id,
-            label: (contract.broker_name || "").split(" ")[0] || "Direct",
+            label: (contract.broker_name || "").trim() || "Direct",
           }
         : { value: "direct", label: "Direct" },
 
@@ -2830,10 +2830,15 @@ export default function PurchaseIndent() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "brokerName",
-      width: 80,
+      width: 130,
+      ellipsis: true,
+      // the broker's business name, in full
       render: (t) => (
-        <span className="text-amber-800">
-          {t && t !== "-" ? t.trim().split(/\s+/)[0] : "Direct"}
+        <span
+          className="text-amber-800 whitespace-nowrap"
+          title={t && t !== "-" ? t : ""}
+        >
+          {t && t !== "-" ? t.trim() : "Direct"}
         </span>
       ),
     },
@@ -3469,7 +3474,8 @@ export default function PurchaseIndent() {
                           brokerName: { value: "direct", label: "Direct" },
                         });
                       } else {
-                        const firstWord = option.label?.split(" ")[0] || "";
+                        // the broker is shown by its business name, in full
+                        const firstWord = option.label || "";
                         contractForm.setFieldsValue({
                           brokerId: option.value,
                           brokerName: {

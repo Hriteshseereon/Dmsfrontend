@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from "react";
-import { DatePicker, Button, Select, Spin, message } from "antd";
+import { DatePicker, Button, Select, Spin, Tag, message } from "antd";
 import dayjs from "dayjs";
 import {
   FilterOutlined,
@@ -12,6 +12,7 @@ import {
 import { getAveragePendingContractReport } from "../../../../../../api/reports";
 import { getFYDateRange, getCurrentFinancialYear } from "../../../../../../utils/financialYear";
 import { useSelectedFinancialYear } from "../../../../../../utils/financialYearValidation";
+import ItemContractDetailsModal from "../ItemContractDetailsModal";
 
 /* ---------------- EMPTY REPORT (shown only until the first answer of the API comes) ---------------- */
 const EMPTY_REPORT = {
@@ -30,6 +31,13 @@ const pickFilter = (value) => (!value || value === ALL ? undefined : value);
 const fyStartDate = (fy) =>
   dayjs(getFYDateRange(fy || getCurrentFinancialYear()).start).format("YYYY-MM-DD");
 
+// Item Master status of the items listed: always "active" until another one is chosen
+const STATUS_OPTIONS = [
+  { value: "active", label: "Active" },
+  { value: "inactive", label: "Inactive" },
+  { value: "all", label: "All" },
+];
+
 const defaultFilters = (fy) => ({
   from_date: fyStartDate(fy),
   as_on_date: dayjs().format("YYYY-MM-DD"),
@@ -37,6 +45,7 @@ const defaultFilters = (fy) => ({
   vendor_id: "",
   flavour: "",
   depot: "",
+  status: "active",
 });
 
 const DATE_FORMAT = "DD-MM-YYYY"; // as shown everywhere else in the app (the filters are sent as YYYY-MM-DD)
@@ -59,6 +68,11 @@ const PurchaseInvoice = () => {
 
   const [filters, setFilters] = useState(() => defaultFilters(selectedFY));
 
+  // Double click on an item: the purchase / sale contracts of that item. The zoom uses the filters of the report
+  // that is on the screen, so it adds up to the number that was clicked.
+  const [zoomItem, setZoomItem] = useState(null);
+  const [zoomFilters, setZoomFilters] = useState({});
+
   // The report lists, per item, the quantity of the purchase / sale contracts that is still pending (not yet used in
   // an invoice) as on the selected date - see reports/services/average_pending_contract.py in the backend.
   const fetchReport = useCallback(
@@ -73,15 +87,20 @@ const PurchaseInvoice = () => {
       }
       setLoading(true);
       try {
-        const res = await getAveragePendingContractReport({
+        const reportParams = {
           from_date: appliedFilters.from_date || undefined,
           as_on_date: appliedFilters.as_on_date || dayjs().format("YYYY-MM-DD"),
           company_group: pickFilter(appliedFilters.company_group),
           vendor_id: pickFilter(appliedFilters.vendor_id),
           flavour: pickFilter(appliedFilters.flavour),
           depot: pickFilter(appliedFilters.depot),
-        });
+          status: appliedFilters.status || "active",
+        };
+        const res = await getAveragePendingContractReport(reportParams);
 
+        // the item zoom has no flavour / status of its own: it is about one item
+        const { flavour: _flavour, status: _status, ...zoomParams } = reportParams;
+        setZoomFilters(zoomParams);
         setReportData({ ...EMPTY_REPORT, ...res, groups: emptyCartonLast(res?.groups) });
         if (res?.filter_options) {
           setFilterOptions((prev) => ({ ...prev, ...res.filter_options }));
@@ -138,6 +157,7 @@ const PurchaseInvoice = () => {
     const showDate = (value) => (value ? dayjs(value).format(DATE_FORMAT) : "");
     rows.push([`"FROM DT: ${showDate(filters.from_date || reportData.from_date)}"`]);
     rows.push([`"AS ON DT: ${showDate(filters.as_on_date || reportData.as_on_date)}"`]);
+    rows.push([`"STATUS: ${(STATUS_OPTIONS.find((o) => o.value === (filters.status || "active")) || {}).label}"`]);
     rows.push([]);
 
     rows.push([
@@ -230,7 +250,7 @@ const PurchaseInvoice = () => {
 
       {/* ---------------- FILTER BAR ---------------- */}
       <div className="border border-amber-300 rounded-lg p-4 shadow-sm bg-white">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3 items-end">
           {/* COMPANY GROUP */}
           <div>
             <label className="block text-xs font-bold text-amber-900 mb-1">
@@ -316,6 +336,20 @@ const PurchaseInvoice = () => {
                   label: d.name,
                 })),
               ]}
+            />
+          </div>
+
+          {/* STATUS (Item Master status of the items) */}
+          <div>
+            <label className="block text-xs font-bold text-amber-900 mb-1">
+              STATUS:
+            </label>
+            <Select
+              value={filters.status || "active"}
+              onChange={(val) => setFilters({ ...filters, status: val || "active" })}
+              frequentFirst={false}
+              className="w-full border-amber-300 text-sm"
+              options={STATUS_OPTIONS}
             />
           </div>
 
@@ -484,10 +518,17 @@ const PurchaseInvoice = () => {
                       {(group.items || []).map((item, itemIdx) => (
                         <tr
                           key={item.row_key || `${item.product_id || gIdx}-${item.unit || ""}-${itemIdx}`}
-                          className="hover:bg-amber-50/70 transition-colors"
+                          className="hover:bg-amber-50/70 transition-colors cursor-pointer select-none"
+                          title="Double click to see the purchase / sale contracts of this item"
+                          onDoubleClick={() => item.product_id && setZoomItem(item)}
                         >
                           <td className="border border-amber-200/80 p-1.5 px-2.5 text-left text-gray-800 font-medium">
                             {item.item_name}
+                            {item.is_active === false && (
+                              <Tag color="default" className="ml-2 align-middle">
+                                Inactive
+                              </Tag>
+                            )}
                           </td>
                           <td className="border border-amber-200/80 p-1.5 text-center text-gray-600 font-medium">
                             {item.unit}
@@ -607,6 +648,13 @@ const PurchaseInvoice = () => {
           </div>
         </div>
       </Spin>
+
+      <ItemContractDetailsModal
+        open={!!zoomItem}
+        item={zoomItem}
+        filters={zoomFilters}
+        onClose={() => setZoomItem(null)}
+      />
     </div>
   );
 };

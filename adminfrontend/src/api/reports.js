@@ -33,6 +33,22 @@ export const getDashboardData = async () => {
   return res.data.data; // directly return "data"
 };
 
+// Zoom of one item (double click in the Average Pending Contract report / the Summary Stock Statement): the Purchase
+// and the Sale contracts that carry it, with the contract qty, the qty already invoiced and the pending qty
+export const getItemContractDetails = async (filters = {}) => {
+  const currentOrgId = useSessionStore.getState().currentOrgId;
+
+  const params = { organisation: currentOrgId, ...filters };
+  Object.keys(params).forEach((key) => {
+    if (params[key] === undefined || params[key] === null || params[key] === "") {
+      delete params[key];
+    }
+  });
+
+  const res = await api.get(`/reports/item-contract-details/`, { params });
+  return res.data;
+};
+
 export const getAveragePendingContractReport = async (filters = {}) => {
   const currentOrgId = useSessionStore.getState().currentOrgId;
 

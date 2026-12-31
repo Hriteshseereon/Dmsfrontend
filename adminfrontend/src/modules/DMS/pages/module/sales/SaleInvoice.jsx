@@ -1853,13 +1853,14 @@ export default function SaleInvoice() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "broker_name",
-      // first name only (the full name is the hover title)
+      // the broker's business name, in full
+      ellipsis: true,
       render: (val) => (
         <span title={val || undefined} style={{ whiteSpace: "nowrap" }}>
-          {firstNameOf(val) || "-"}
+          {val || "-"}
         </span>
       ),
-      width: 110,
+      width: 150,
     },
     {
       title: <span className="text-amber-700 font-semibold">Vehicle No</span>,

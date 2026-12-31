@@ -115,7 +115,9 @@ const buildFormData = (values) => {
   fd.append("name", values.brokerName || "");
   // fd.append("temporary_city", values.businessName || "");
   fd.append("password", values.password || "");
-  fd.append("username", values.businessName || "");
+  // Broker Business Name (mandatory): the name a broker is called everywhere; it is also the login name
+  fd.append("business_name", (values.businessName || "").trim());
+  fd.append("username", (values.businessName || "").trim());
   fd.append("email", values.email);
   fd.append("phone_number", values.phoneNo || "");
   fd.append("alternate_phone", values.altPhoneNo || "");
@@ -244,6 +246,7 @@ export default function BrokerTab() {
 
   // error apper in the field
   const FIELD_LABELS = {
+    businessName: "Broker Business Name",
     brokerName: "Broker Name",
     phoneNo: "Phone Number",
     email: "Primary Email",
@@ -311,16 +314,29 @@ export default function BrokerTab() {
       message.error("Failed to send password email");
     }
   };
-  const handleVendorChange = async (vendorId) => {
+  // Items of a supplier = the items linked to the supplier itself AND to its company group (most items are
+  // linked to the company group). `savedProducts` ({id, name}) are the products an old commission already has: they
+  // stay in the list even when they are not linked to the supplier any more, so the commission can still be edited.
+  const handleVendorChange = async (vendorId, savedProducts = []) => {
     try {
-      if (productsMap[vendorId]) return; // already loaded
+      if (!vendorId) return;
 
-      const res = await getproductbyVendor(vendorId);
-
-      setProductsMap((prev) => ({
-        ...prev,
-        [vendorId]: res.products || [],
-      }));
+      let fetched = null;
+      if (!productsMap[vendorId]) {
+        const res = await getproductbyVendor(vendorId, {
+          includeCompanyGroup: true,
+        });
+        fetched = res.products || [];
+      }
+      // always update the state (even when the supplier's list is already loaded): the product dropdown of the
+      // commission row is rendered from it, so it must re-render when the supplier of the row changes
+      setProductsMap((prev) => {
+        const base = prev[vendorId] || fetched || [];
+        const extra = savedProducts.filter(
+          (p) => p?.id && !base.some((x) => x.id === p.id),
+        );
+        return { ...prev, [vendorId]: [...base, ...extra] };
+      });
     } catch {
       message.error("Failed to load products");
     }
@@ -352,7 +368,7 @@ export default function BrokerTab() {
     aadharNo: d.aadhar_number,
     bankDetails: d.bank_details,
     gstin: d.gstin,
-    businessName: d.username,
+    businessName: d.business_name || d.username,
     panDoc: fileFromUrl(d.pan_document),
     aadharDoc: fileFromUrl(d.aadhar_document),
     gstinDoc: fileFromUrl(d.gstin_document),
@@ -381,9 +397,16 @@ export default function BrokerTab() {
   const openBroker = async (record, view = false) => {
     try {
       const details = await getBrokerById(record.id);
-      // preload products for existing commissions
+      // preload products for existing commissions (one load per supplier)
+      const savedByVendor = {};
       for (const c of details.commissions || []) {
-        await handleVendorChange(c.vendor);
+        (savedByVendor[c.vendor] ||= []).push({
+          id: c.product,
+          name: c.product_name,
+        });
+      }
+      for (const [vendorId, saved] of Object.entries(savedByVendor)) {
+        await handleVendorChange(vendorId, saved);
       }
       form.setFieldsValue(mapDetailsToForm(details));
       const countryName = details.country || "India";
@@ -455,24 +478,59 @@ export default function BrokerTab() {
   /* ================= TABLE ================= */
   const columns = [
     {
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Broker Business Name
+        </span>
+      ),
+      dataIndex: "business_name",
+      render: (text, record) => (
+        <span className="text-amber-800">
+          {text || record.display_name || record.username || "-"}
+        </span>
+      ),
+    },
+    {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "name",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Phone</span>,
+      title: <span className="text-amber-700 font-semibold">Place/City</span>,
+      dataIndex: "permanent_city",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">State</span>,
+      dataIndex: "permanent_state",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Mobile No</span>,
       dataIndex: "phone_number",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Email</span>,
-      dataIndex: "primary_email",
-      render: (text) => <span className="text-amber-800">{text}</span>,
-    },
-    {
-      title: <span className="text-amber-700 font-semibold">WhatsApp</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">WhatsApp Number</span>
+      ),
       dataIndex: "whatsapp_number",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">GST Number</span>,
+      dataIndex: "gstin",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">PAN Number</span>,
+      dataIndex: "pan",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Aadhar Number</span>,
+      dataIndex: "aadhar_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
@@ -581,6 +639,7 @@ export default function BrokerTab() {
           size="small"
           bordered
           pagination={false}
+          scroll={{ x: "max-content" }}
           rowClassName="hover:bg-amber-50"
         />
       </div>
@@ -622,7 +681,17 @@ export default function BrokerTab() {
             </h3>
             <Row gutter={24}>
               <Col span={4}>
-                <Form.Item label="Broker Bussiness Name" name="businessName">
+                <Form.Item
+                  label="Broker Business Name"
+                  name="businessName"
+                  rules={[
+                    {
+                      required: true,
+                      whitespace: true,
+                      message: "Broker business name is required",
+                    },
+                  ]}
+                >
                   <Input
                     className={inputClass}
                     disabled={viewMode}
@@ -1143,7 +1212,14 @@ export default function BrokerTab() {
                               className={selectClass}
                               disabled={viewMode}
                               placeholder="Select vendor"
-                              onChange={(value) => handleVendorChange(value)}
+                              onChange={(value) => {
+                                // the product list belongs to the supplier: pick the product again
+                                form.setFieldValue(
+                                  ["commissions", name, "product"],
+                                  undefined,
+                                );
+                                handleVendorChange(value);
+                              }}
                             >
                               {vendors.map((v) => (
                                 <Option key={v.id} value={v.id}>

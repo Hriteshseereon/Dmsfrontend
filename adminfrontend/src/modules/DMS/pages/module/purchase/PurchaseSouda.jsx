@@ -993,6 +993,13 @@ export default function PurchaseSouda() {
     }
   };
 
+  // An inactive item (Item Master status) cannot go on a contract; the item a line of this contract already has
+  // stays in its own dropdown (an old contract keeps its history)
+  const usableProducts = (currentProductId) =>
+    products.filter(
+      (p) => p.is_active !== false || (currentProductId && p.id === currentProductId),
+    );
+
   const ItemsList = ({ form, disabled = false }) => (
     <Form.List name="items">
       {(fields, { add, remove }) => {
@@ -1004,7 +1011,9 @@ export default function PurchaseSouda() {
               .map((it) => it?.product_id)
               .filter(Boolean);
 
-            return products.filter((p) => !selectedIds.includes(p.id));
+            return usableProducts(allItems[currentFieldName]?.product_id).filter(
+              (p) => !selectedIds.includes(p.id),
+            );
           };
 
           const items = form.getFieldValue("items") || [];
@@ -1050,7 +1059,9 @@ export default function PurchaseSouda() {
             .map((it) => it?.product_id)
             .filter(Boolean);
 
-          return products.filter((p) => !selectedIds.includes(p.id));
+          return usableProducts(allItems[currentFieldName]?.product_id).filter(
+            (p) => !selectedIds.includes(p.id),
+          );
         };
         return (
           <>
