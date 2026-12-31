@@ -39,6 +39,10 @@ import {
 } from "../../../../../../../api/product";
 import { getCompanyGroupDropdown } from "../../../../../../../api/bussinesspatnr";
 import PriceHistoryModal from "../PriceManagement/PriceHistoryModal";
+import {
+  ApprovalStatusTag,
+  isRecordActive,
+} from "../../../../../../../components/common/MasterApproval";
 // import {
 //   createItemMasterDraft,
 //   saveItemMasterDraft,
@@ -98,6 +102,8 @@ export default function ItemMasterTab({ items, setItems }) {
   });
   const [search, setSearch] = useState("");
   const [selectedGroupFilter, setSelectedGroupFilter] = useState("");
+  // Item Master status filter: "" = all, "active", "inactive"
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState({});
 
   const toggleGroupCollapse = (groupName) => {
@@ -419,6 +425,12 @@ export default function ItemMasterTab({ items, setItems }) {
       );
     }
 
+    if (selectedStatusFilter) {
+      result = result.filter(
+        (it) => isRecordActive(it) === (selectedStatusFilter === "active")
+      );
+    }
+
     if (search) {
       const q = search.toLowerCase();
       result = result.filter((item) =>
@@ -430,7 +442,7 @@ export default function ItemMasterTab({ items, setItems }) {
     }
 
     return result;
-  }, [items, selectedGroupFilter, search]);
+  }, [items, selectedGroupFilter, selectedStatusFilter, search]);
 
   const tableData = useMemo(() => {
     const groupsMap = {};
@@ -484,7 +496,7 @@ export default function ItemMasterTab({ items, setItems }) {
       onCell: (record) => {
         if (record.isGroupHeader) {
           return {
-            colSpan: 10,
+            colSpan: 11,
             className: "!p-0 cursor-pointer select-none",
             onClick: () => toggleGroupCollapse(record.groupName),
           };
@@ -562,6 +574,15 @@ export default function ItemMasterTab({ items, setItems }) {
       title: <span className="font-semibold text-amber-800">Gross Weight</span>,
       dataIndex: "gross_weight",
       onCell: (record) => (record.isGroupHeader ? { colSpan: 0 } : {}),
+    },
+    {
+      title: <span className="font-semibold text-amber-800">Status</span>,
+      dataIndex: "is_active",
+      width: 110,
+      align: "center",
+      onCell: (record) => (record.isGroupHeader ? { colSpan: 0 } : {}),
+      render: (_, record) =>
+        record.isGroupHeader ? null : <ApprovalStatusTag record={record} />,
     },
     {
       title: <span className="font-semibold text-amber-800">Action</span>,
@@ -815,10 +836,24 @@ export default function ItemMasterTab({ items, setItems }) {
             ]}
           />
 
+          <Select
+            placeholder="All Status"
+            value={selectedStatusFilter || undefined}
+            onChange={(val) => setSelectedStatusFilter(val || "")}
+            allowClear
+            frequentFirst={false}
+            style={{ width: 140 }}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "inactive", label: "Inactive" },
+            ]}
+          />
+
           <Button
             onClick={() => {
               setSearch("");
               setSelectedGroupFilter("");
+              setSelectedStatusFilter("");
             }}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
           >
@@ -1273,6 +1308,7 @@ export default function ItemMasterTab({ items, setItems }) {
             <Col span={12}>
               <FormField label="Status">
                 <Select
+                  disabled={viewMode}
                   style={{ width: "100%" }}
                   value={formData.is_active}
                   onChange={(value) =>

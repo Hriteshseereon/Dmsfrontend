@@ -573,30 +573,98 @@ export default function VendorTab() {
   };
 
   // ── TABLE COLUMNS ─────────────────────────────────────────────────────────
+  // the list API sends the address / contact person / tax details / plants nested in every supplier
+  const primaryAddress = (r) =>
+    (Array.isArray(r.addresses) ? r.addresses[0] : r.addresses) || {};
+  const cell = (value) => <span className="text-amber-800">{value || "-"}</span>;
+
   const columns = [
     {
-      title: <span className="text-amber-700 font-semibold">Company Name</span>,
-      render: (_, r) => (
-        <span className="text-amber-800">{r.name || r.company_name}</span>
+      title: (
+        <span className="text-amber-700 font-semibold">Supplier Name</span>
       ),
+      key: "name",
+      render: (_, r) => cell(r.name || r.company_name),
     },
     {
-      title: <span className="text-amber-700 font-semibold">Short Name</span>,
-      dataIndex: "short_name",
-      render: (t) => <span className="text-amber-800">{t}</span>,
+      title: <span className="text-amber-700 font-semibold">Place/City</span>,
+      key: "city",
+      render: (_, r) => cell(primaryAddress(r).city),
     },
     {
-      title: <span className="text-amber-700 font-semibold">Mobile</span>,
-      dataIndex: "mobile_no_1",
-      render: (t) => <span className="text-amber-800">{t}</span>,
+      title: <span className="text-amber-700 font-semibold">State</span>,
+      key: "state",
+      render: (_, r) => cell(primaryAddress(r).state),
     },
     {
-      title: <span className="text-amber-700 font-semibold">Email</span>,
-      render: (_, r) => (
-        <span className="text-amber-800">
-          {r.email_address || r.primary_email}
+      title: <span className="text-amber-700 font-semibold">Contact No</span>,
+      key: "contact_no",
+      render: (_, r) =>
+        cell(r.mobile_no_1 || r.phone_number || r.mobile_no_2),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">WhatsApp Number</span>
+      ),
+      dataIndex: "whatsapp_number",
+      render: (t) => cell(t),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Contact Person Name
         </span>
       ),
+      key: "contact_person_name",
+      render: (_, r) =>
+        cell(r.contact_person_details?.name || r.contact_person),
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Mobile No of Contact Person
+        </span>
+      ),
+      key: "contact_person_mobile",
+      render: (_, r) =>
+        cell(r.contact_person_details?.mobile_no || r.contact_person_no),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">GST Number</span>,
+      key: "gstin",
+      render: (_, r) =>
+        cell(r.business_details?.gstin || r.business_details?.gstin_no),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">PAN Number</span>,
+      key: "pan",
+      render: (_, r) =>
+        cell(r.business_details?.pan || r.business_details?.pan_no),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">FSSAI Number</span>,
+      key: "fssai_no",
+      render: (_, r) => cell(r.business_details?.fssai_no),
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Plant Name</span>,
+      key: "plants",
+      render: (_, r) => {
+        const names = (r.plants || [])
+          .map((p) => p.name || p.plant_name)
+          .filter(Boolean)
+          .join(", ");
+        return (
+          <span className="text-amber-800 inline-block min-w-40 max-w-80 whitespace-normal">
+            {names || "-"}
+          </span>
+        );
+      },
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Supplier Type</span>,
+      dataIndex: "company_type",
+      render: (t) => cell(t),
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
@@ -682,6 +750,7 @@ export default function VendorTab() {
           bordered
           pagination={false}
           rowClassName="hover:bg-amber-50"
+          scroll={{ x: "max-content" }}
         />
       </div>
 

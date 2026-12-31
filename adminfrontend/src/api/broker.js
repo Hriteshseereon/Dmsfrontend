@@ -7,9 +7,14 @@ export const getAllVendor = async () => {
   return res.data;
 }
 // get product by vendor
-export const getproductbyVendor = async (vendorId) => {
+// includeCompanyGroup: also the items that are linked to the supplier's company group (most items are linked to the
+// company group, not to one supplier)
+export const getproductbyVendor = async (vendorId, { includeCompanyGroup = false } = {}) => {
   const res = await api.get(`/product/products/by-vendor`, {
-    params: { vendor: vendorId }
+    params: {
+      vendor: vendorId,
+      ...(includeCompanyGroup ? { include_company_group: 1 } : {}),
+    }
   });
   return res.data;
 }

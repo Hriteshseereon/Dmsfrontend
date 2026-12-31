@@ -1005,8 +1005,14 @@ export default function SalesSouda() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "brokerName",
-      width: 80,
-      render: (text) => <span>{text ? text.split(" ")[0] : "-"}</span>,
+      width: 130,
+      ellipsis: true,
+      // the broker's business name, in full
+      render: (text) => (
+        <span className="whitespace-nowrap" title={text || ""}>
+          {text || "-"}
+        </span>
+      ),
     },
     {
       title: <span className="text-amber-700 font-semibold">Customer</span>,
@@ -1640,14 +1646,25 @@ export default function SalesSouda() {
                         handleItemSelect(productId, field.name)
                       }
                     >
-                      {productList.map((item) => (
-                        <Select.Option
-                          key={item.product_id}
-                          value={item.product_id}
-                        >
-                          {item.product_name}
-                        </Select.Option>
-                      ))}
+                      {/* An inactive item (Item Master status) cannot go on a contract; the item this line
+                          already has stays (an old contract keeps its history) */}
+                      {productList
+                        .filter(
+                          (item) =>
+                            item.is_active !== false ||
+                            String(item.product_id) ===
+                              String(
+                                form.getFieldValue(["items", field.name, "item"]),
+                              ),
+                        )
+                        .map((item) => (
+                          <Select.Option
+                            key={item.product_id}
+                            value={item.product_id}
+                          >
+                            {item.product_name}
+                          </Select.Option>
+                        ))}
                       {/* A saved contract item that is not in the current plant / company list (older
                           contracts) keeps its own name instead of showing the item id */}
                       {(() => {
@@ -2644,7 +2661,8 @@ export default function SalesSouda() {
                           brokerName: { value: "direct", label: "Direct" }, // 👈 display bana rahega
                         });
                       } else {
-                        const firstWord = option.label?.split(" ")[0] || "";
+                        // the broker is shown by its business name, in full
+                        const firstWord = option.label || "";
                         addForm.setFieldsValue({
                           brokerId: option.value,
                           brokerName: { value: option.value, label: firstWord },

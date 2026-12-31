@@ -41,6 +41,8 @@ import { getDepoDetails } from "../../../../../api/purchase";
 import AppDatePicker from "../../../../../components/AppDatePicker";
 import useSessionStore from "../../../../../store/sessionStore";
 import { useSelectedFinancialYear } from "../../../../../utils/financialYearValidation";
+// Double click on an item of the Summary Stock Statement: the purchase / sale contracts of that item
+import ItemContractDetailsModal from "../reports/ItemContractDetailsModal";
 
 const { Option } = Select;
 const { Text, Title } = Typography;
@@ -158,6 +160,9 @@ export default function StockReport() {
   const [toDate, setToDate] = useState(dayjs());
   const [summaryData, setSummaryData] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
+  // Item Master status of the items listed: Active (default) / Inactive / All
+  const [itemStatus, setItemStatus] = useState("active");
+  const [zoomItem, setZoomItem] = useState(null);
 
   // Tab 4 (Transit Loss) data - uses the same From / To Date and supplier filters
   const [lossData, setLossData] = useState(null);
@@ -272,6 +277,7 @@ export default function StockReport() {
         ...buildCommonParams(),
         from_date: summaryFromKey,
         to_date: toDate.format("YYYY-MM-DD"),
+        item_status: itemStatus,
       };
 
       const res = await getSummaryStockStatementReport(params);
@@ -326,7 +332,7 @@ export default function StockReport() {
     } else {
       fetchSummaryStatement();
     }
-  }, [activeTab, selectedSupplier, selectedPlant, asOnKey, plants.length]);
+  }, [activeTab, selectedSupplier, selectedPlant, asOnKey, plants.length, itemStatus]);
 
   // The From / To Date of the Summary and Transit Loss tabs apply as soon as they are changed
   useEffect(() => {
@@ -619,7 +625,7 @@ export default function StockReport() {
       >
         <Row gutter={[14, 14]} align="bottom">
           {/* 1. Company Name / Supplier */}
-          <Col xs={24} sm={12} md={7}>
+          <Col xs={24} sm={12} md={activeTab === "summary" ? 5 : 7}>
             <div>
               <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
                 <ShopOutlined className="text-amber-600" />
@@ -659,7 +665,7 @@ export default function StockReport() {
           {/* 2. Depo / Direct: only Physical Stock and the Summary Statement have it.
               In-Transit shows all the stock on the road and Transit Loss lists every location. */}
           {(activeTab === "physical" || activeTab === "summary") && (
-          <Col xs={24} sm={12} md={5}>
+          <Col xs={24} sm={12} md={activeTab === "summary" ? 4 : 5}>
             <div>
               <label className="text-amber-900 font-bold text-xs block mb-1.5 flex items-center gap-1">
                 <ApartmentOutlined className="text-amber-600" />
@@ -754,9 +760,35 @@ export default function StockReport() {
             </>
           )}
 
+          {/* Item Master status of the items (Summary Stock Statement) */}
+          {activeTab === "summary" && (
+            <Col xs={24} sm={12} md={3}>
+              <div>
+                <label className="text-amber-900 font-bold text-xs block mb-1.5">STATUS</label>
+                <Select
+                  className="w-full font-semibold"
+                  style={{ height: "38px" }}
+                  value={itemStatus}
+                  onChange={(val) => setItemStatus(val || "active")}
+                  frequentFirst={false}
+                  options={[
+                    { value: "active", label: "Active" },
+                    { value: "inactive", label: "Inactive" },
+                    { value: "all", label: "All" },
+                  ]}
+                />
+              </div>
+            </Col>
+          )}
+
           {/* Action Buttons */}
-          <Col xs={24} sm={12} md={isStockTab ? 7 : 6} className="text-right">
-            <Space>
+          <Col
+            xs={24}
+            sm={12}
+            md={isStockTab ? 7 : activeTab === "summary" ? 6 : 6}
+            className="text-right"
+          >
+            <Space wrap>
               <Button
                 type="primary"
                 icon={<SearchOutlined />}
@@ -1394,7 +1426,9 @@ export default function StockReport() {
                         {(grp.items || []).map((it) => (
                           <tr
                             key={`${it.display_sl}-${it.item_name}`}
-                            className="hover:bg-amber-50/50 transition-colors"
+                            className="hover:bg-amber-50/50 transition-colors cursor-pointer select-none"
+                            title="Double click to see the purchase / sale contracts of this item"
+                            onDoubleClick={() => it.product_id && setZoomItem(it)}
                           >
                             <td
                               style={{
@@ -1416,6 +1450,11 @@ export default function StockReport() {
                               }}
                             >
                               {it.item_name}
+                              {it.is_active === false && (
+                                <Tag color="default" className="ml-2">
+                                  Inactive
+                                </Tag>
+                              )}
                             </td>
                             <td
                               style={{
@@ -1845,6 +1884,17 @@ export default function StockReport() {
           )}
         </Card>
       )}
+
+      <ItemContractDetailsModal
+        open={!!zoomItem}
+        item={zoomItem}
+        filters={{
+          as_on_date: toDate ? toDate.format("YYYY-MM-DD") : undefined,
+          supplier_name:
+            selectedSupplier && selectedSupplier !== ALL_SUPPLIERS ? selectedSupplier : undefined,
+        }}
+        onClose={() => setZoomItem(null)}
+      />
     </div>
   );
 }

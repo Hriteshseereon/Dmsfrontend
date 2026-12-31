@@ -1296,8 +1296,9 @@ export const buildBrokerCommission = ({ brokers = [], salesContracts = [], range
 
   return brokers.map((b) => {
     const brokerId = String(pick(b, "id", "broker_id"));
+    // a broker is called by its business name everywhere (the contracts carry the same name)
     const brokerName =
-      pick(b, "name", "broker_name", "registered_name", "full_name") || "-";
+      pick(b, "business_name", "display_name", "name", "broker_name", "registered_name", "full_name") || "-";
 
     const own = contractsInRange.filter((c) => {
       const cid = pick(c, "broker_id", "broker");

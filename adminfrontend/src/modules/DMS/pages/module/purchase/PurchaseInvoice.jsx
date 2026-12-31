@@ -366,7 +366,7 @@ export default function VehiclePlacements() {
       brokerName: contract.broker_id
         ? {
             value: contract.broker_id,
-            label: (contract.broker_name || "").split(" ")[0] || "Direct",
+            label: (contract.broker_name || "").trim() || "Direct",
           }
         : { value: "direct", label: "Direct" },
 
@@ -1914,7 +1914,7 @@ export default function VehiclePlacements() {
             "Customer Name":
               item.customer_business_name || item.customer_name || "-",
             Place: item.place || "-",
-            "Broker Name": getFirstName(item.broker_name),
+            "Broker Name": item.broker_name || "-",
             QTY: item.qty || "-",
             "Gross Weight (Ton)": item.gross_weight_ton || "-",
             "Transport Name": trans
@@ -1939,7 +1939,7 @@ export default function VehiclePlacements() {
           "Customer Name":
             row.customer_business_name || row.customer_name || "-",
           Place: row.place || "-",
-          "Broker Name": getFirstName(row.broker_name),
+          "Broker Name": row.broker_name || "-",
           QTY: row.qty || "-",
           "Gross Weight (Ton)": row.gross_weight_ton || "-",
           "Transport Name": trans
@@ -2062,7 +2062,8 @@ export default function VehiclePlacements() {
     {
       title: <span className="text-amber-700 font-semibold">Broker Name</span>,
       dataIndex: "broker_name",
-      width: 90,
+      width: 130,
+      ellipsis: true,
       render: (t, record) => {
         if (record.isMergedRow) {
           return (
@@ -2072,8 +2073,13 @@ export default function VehiclePlacements() {
           );
         }
         if (!t || t === "-") return <span className="text-amber-800">DIRECT</span>;
-        const name = t === "DIRECT" ? "Direct" : getFirstName(t);
-        return <span className="text-amber-800">{name}</span>;
+        // the broker's business name, in full
+        const name = t === "DIRECT" ? "Direct" : t;
+        return (
+          <span className="text-amber-800 whitespace-nowrap" title={name}>
+            {name}
+          </span>
+        );
       },
     },
     {
@@ -3145,7 +3151,8 @@ export default function VehiclePlacements() {
                           brokerName: { value: "direct", label: "Direct" },
                         });
                       } else {
-                        const firstWord = option.label?.split(" ")[0] || "";
+                        // the broker is shown by its business name, in full
+                        const firstWord = option.label || "";
                         contractForm.setFieldsValue({
                           brokerId: option.value,
                           brokerName: {

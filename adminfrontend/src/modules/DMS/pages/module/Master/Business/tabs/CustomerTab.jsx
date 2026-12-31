@@ -575,26 +575,35 @@ export default function CustomerTab() {
 
   const columns = [
     {
-      title: <span className="text-amber-700 font-semibold">Code</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">Customer Code</span>
+      ),
       dataIndex: "customer_code",
       sorter: compareCustomerCode,
       defaultSortOrder: "ascend",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: (
         <span className="text-amber-700 font-semibold">Business Name</span>
       ),
       dataIndex: "business_name",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Email</span>,
-      dataIndex: "email_address",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">Customer Name</span>
+      ),
+      dataIndex: "customer_name",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Mobile</span>,
+      title: <span className="text-amber-700 font-semibold">Place/City</span>,
+      dataIndex: "city",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Mobile No</span>,
       dataIndex: "mobile_number",
       // Mobile Number is the mandatory field of the form; Phone Number is optional. Records that
       // came from the customer sign-up only have phone/whatsapp, so fall back to those.
@@ -608,9 +617,49 @@ export default function CustomerTab() {
       ),
     },
     {
-      title: <span className="text-amber-700 font-semibold">Type</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">WhatsApp Number</span>
+      ),
+      dataIndex: "whatsapp_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">GST Number</span>,
+      dataIndex: "gst_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">PAN Number</span>,
+      dataIndex: "pan_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Aadhar Number</span>
+      ),
+      dataIndex: "aadhaar_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">FSSAI Number</span>,
+      dataIndex: "fssai_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Trade License Number
+        </span>
+      ),
+      dataIndex: "license_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Customer Type</span>
+      ),
       dataIndex: "customer_type",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
@@ -730,6 +779,7 @@ export default function CustomerTab() {
           pagination={false}
           rowClassName="hover:bg-amber-50"
           loading={loading}
+          scroll={{ x: "max-content" }}
         />
       </div>
 

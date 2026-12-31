@@ -209,7 +209,7 @@ export default function LoadingAdvice() {
       brokerName: contract.broker_id
         ? {
             value: contract.broker_id,
-            label: (contract.broker_name || "").split(" ")[0] || "Direct",
+            label: (contract.broker_name || "").trim() || "Direct",
           }
         : { value: "direct", label: "Direct" },
 
@@ -1881,7 +1881,8 @@ export default function LoadingAdvice() {
                           brokerName: { value: "direct", label: "Direct" },
                         });
                       } else {
-                        const firstWord = option.label?.split(" ")[0] || "";
+                        // the broker is shown by its business name, in full
+                        const firstWord = option.label || "";
                         contractForm.setFieldsValue({
                           brokerId: option.value,
                           brokerName: {

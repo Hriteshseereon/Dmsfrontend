@@ -382,29 +382,59 @@ export default function TransportTab() {
   /* ================= TABLE ================= */
   const columns = [
     {
-      title: <span className="text-amber-700 font-semibold">Agency Name</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">Transporter Name</span>
+      ),
       dataIndex: "registered_name",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Mobile</span>,
-      dataIndex: "phone_number",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      title: (
+        <span className="text-amber-700 font-semibold">
+          Contact Person Name
+        </span>
+      ),
+      dataIndex: "contact_person_name",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
-      title: <span className="text-amber-700 font-semibold">Email</span>,
-      dataIndex: "email_id",
-      render: (text) => <span className="text-amber-800">{text}</span>,
-    },
-    {
-      title: <span className="text-amber-700 font-semibold">City</span>,
+      title: <span className="text-amber-700 font-semibold">Place/City</span>,
       dataIndex: "city",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">State</span>,
       dataIndex: "state",
-      render: (text) => <span className="text-amber-800">{text}</span>,
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">Mobile No</span>,
+      dataIndex: "phone_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">WhatsApp Number</span>
+      ),
+      dataIndex: "whatsapp_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">GST Number</span>,
+      dataIndex: "gstin",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: <span className="text-amber-700 font-semibold">PAN Number</span>,
+      dataIndex: "pan",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
+    },
+    {
+      title: (
+        <span className="text-amber-700 font-semibold">Aadhar Number</span>
+      ),
+      dataIndex: "owner_aadhar_number",
+      render: (text) => <span className="text-amber-800">{text || "-"}</span>,
     },
     {
       title: <span className="text-amber-700 font-semibold">Status</span>,
@@ -561,6 +591,7 @@ export default function TransportTab() {
           bordered
           pagination={false}
           rowClassName="hover:bg-amber-50"
+          scroll={{ x: "max-content" }}
         />
       </div>
 
