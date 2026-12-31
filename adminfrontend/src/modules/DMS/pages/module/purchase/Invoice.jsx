@@ -38,6 +38,7 @@ import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
 
 import { exportToExcel } from "../../../../../utils/exportToExcel";
+import { balanceCgstSgst } from "../../../../../utils/gstSplit";
 import {
   getInvoiceSuppliers,
   getVendors,
@@ -161,6 +162,18 @@ const isBareLrPrefix = (value) => /\/$/.test(String(value || "").trim());
 const padLrNo = (value) => {
   const m = String(value || "").trim().match(/^(.*\/)(\d{1,3})$/);
   return m ? `${m[1]}${m[2].padStart(4, "0")}` : value;
+};
+
+// GST of an item is CGST + SGST (supplier GST no. starts with 21) or IGST - never both. Invoices saved by the older
+// server code have all three on the item (IGST = CGST + SGST); the edit window shows only the one that applies.
+const cleanSavedTaxes = (sgst, cgst, igst, supplierGst) => {
+  const split = sgst + cgst;
+  if (igst > 0 && split > 0 && Math.abs(igst - split) <= 0.05) {
+    return String(supplierGst || "").trim().startsWith("21")
+      ? { sgst, cgst, igst: 0 }
+      : { sgst: 0, cgst: 0, igst };
+  }
+  return { sgst, cgst, igst };
 };
 
 // Item weights are held in Ton. 6 decimals keeps the grams while calculating (shown in Kg as 0.000);
@@ -1387,19 +1400,24 @@ export default function PurchaseInvoice() {
     if (!items[index]) return;
 
     const currentItem = items[index];
-    const validVal = Number(val || 0);
     const taxableAmount = Number(currentItem.taxable_amount || 0);
 
+    // the box being typed in keeps exactly what was typed (even while it is empty)
     const updatedItem = {
       ...currentItem,
-      [fieldName]: validVal,
+      [fieldName]: val ?? null,
     };
+    // CGST and SGST are the two halves of one GST amount: changing one gives the rest to the other
+    if (fieldName === "sgst_amount" || fieldName === "cgst_amount") {
+      Object.assign(updatedItem, balanceCgstSgst(currentItem, fieldName, val));
+    }
 
-    const sgst = Number(fieldName === "sgst_amount" ? validVal : updatedItem.sgst_amount || 0);
-    const cgst = Number(fieldName === "cgst_amount" ? validVal : updatedItem.cgst_amount || 0);
-    const igst = Number(fieldName === "igst_amount" ? validVal : updatedItem.igst_amount || 0);
+    const sgst = Number(updatedItem.sgst_amount || 0);
+    const cgst = Number(updatedItem.cgst_amount || 0);
+    const igst = Number(updatedItem.igst_amount || 0);
 
-    const totalTax = igst > 0 ? igst : sgst + cgst;
+    // the item total, the totals row, round off and grand total follow the three boxes
+    const totalTax = sgst + cgst + igst;
     updatedItem.total_amount = Number((taxableAmount + totalTax).toFixed(2));
 
     const updated = [...items];
@@ -1942,24 +1960,29 @@ export default function PurchaseInvoice() {
       );
 
       const defaultTaxes = calculateItemTaxes(taxableAmount, gstPercent, supplierGst);
-      const sgstAmount = Number(
+      const savedSgst = Number(
         item.sgst_amount !== undefined && item.sgst_amount !== null
           ? item.sgst_amount
           : defaultTaxes.sgst_amount,
       );
-      const cgstAmount = Number(
+      const savedCgst = Number(
         item.cgst_amount !== undefined && item.cgst_amount !== null
           ? item.cgst_amount
           : defaultTaxes.cgst_amount,
       );
-      const igstAmount = Number(
+      const savedIgst = Number(
         item.igst_amount !== undefined && item.igst_amount !== null
           ? item.igst_amount
-          : (item.total_gst_amount !== undefined && !sgstAmount && !cgstAmount
+          : (item.total_gst_amount !== undefined && !savedSgst && !savedCgst
               ? item.total_gst_amount
               : defaultTaxes.igst_amount),
       );
-      const totalTax = igstAmount > 0 ? igstAmount : sgstAmount + cgstAmount;
+      const {
+        sgst: sgstAmount,
+        cgst: cgstAmount,
+        igst: igstAmount,
+      } = cleanSavedTaxes(savedSgst, savedCgst, savedIgst, supplierGst);
+      const totalTax = sgstAmount + cgstAmount + igstAmount;
       const totalAmount = Number(
         item.total_amount !== undefined && item.total_amount !== null
           ? item.total_amount
@@ -2078,12 +2101,18 @@ export default function PurchaseInvoice() {
       total_taxable_amount: Number(
         Number(record.total_taxable_amount || 0).toFixed(2),
       ),
-      total_sgst: Number(Number(record.total_sgst || record.sgst_amount || 0).toFixed(2)),
-      total_cgst: Number(Number(record.total_cgst || record.cgst_amount || 0).toFixed(2)),
-      total_igst: Number(Number(record.total_igst || record.igst_amount || record.total_gst_amount || 0).toFixed(2)),
-      total_igst_amount: Number(
-        Number(record.total_igst || record.igst_amount || record.total_gst_amount || 0).toFixed(2),
-      ),
+      total_sgst: formattedItems.length
+        ? Number(sumOf((it) => Number(it.sgst_amount || 0)).toFixed(2))
+        : Number(Number(record.total_sgst || record.sgst_amount || 0).toFixed(2)),
+      total_cgst: formattedItems.length
+        ? Number(sumOf((it) => Number(it.cgst_amount || 0)).toFixed(2))
+        : Number(Number(record.total_cgst || record.cgst_amount || 0).toFixed(2)),
+      total_igst: formattedItems.length
+        ? Number(sumOf((it) => Number(it.igst_amount || 0)).toFixed(2))
+        : Number(Number(record.total_igst || record.igst_amount || record.total_gst_amount || 0).toFixed(2)),
+      total_igst_amount: formattedItems.length
+        ? Number(sumOf((it) => Number(it.igst_amount || 0)).toFixed(2))
+        : Number(Number(record.total_igst || record.igst_amount || record.total_gst_amount || 0).toFixed(2)),
       total_amount: Number(Number(record.total_amount || 0).toFixed(2)),
       grand_total: Number(Number(record.grand_total || 0).toFixed(2)),
     });
@@ -4044,6 +4073,19 @@ export default function PurchaseInvoice() {
                                     <span>Rate</span>
                                   </div>
                                   {menu}
+                                  {availableRates.some((r) => r.is_expired) && (
+                                    <div
+                                      style={{
+                                        padding: "6px 12px",
+                                        fontSize: "11px",
+                                        color: "#9F1239",
+                                        background: "#FFE4E6",
+                                        borderTop: "1px solid #FECDD3",
+                                      }}
+                                    >
+                                      Pink row = this contract is already expired
+                                    </div>
+                                  )}
                                 </div>
                               )}
                             >
@@ -4056,6 +4098,12 @@ export default function PurchaseInvoice() {
                                   value={r.rate}
                                   label={`₹${Number(r.rate || 0).toFixed(2)}`}
                                   data={r}
+                                  className={r.is_expired ? "rate-option-expired" : undefined}
+                                  title={
+                                    r.is_expired
+                                      ? `Contract expired${r.valid_till ? ` on ${fmtDate(r.valid_till)}` : ""}`
+                                      : undefined
+                                  }
                                 >
                                   <div
                                     style={{

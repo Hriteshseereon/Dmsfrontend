@@ -301,6 +301,16 @@ export const buildSalesVouchers = (list = [], details = [], ctx) => {
 /* Purchase invoices -> Purchase vouchers                              */
 /* ================================================================== */
 
+// GST of a purchase invoice (or of one of its items): CGST + SGST for a supplier in the company's state, IGST for
+// any other. Invoices saved by the older server code carry all three (IGST = CGST + SGST); IGST is then used alone.
+const purchaseGstOf = (obj, sgstKeys, cgstKeys, igstKeys, totalKeys) => {
+  const igst = num(pick(obj, ...igstKeys));
+  const split = num(pick(obj, ...sgstKeys)) + num(pick(obj, ...cgstKeys));
+  if (igst > 0 && split > 0 && Math.abs(igst - split) <= 0.05) return igst;
+  const sum = igst + split;
+  return sum > 0 ? sum : num(pick(obj, ...totalKeys));
+};
+
 export const buildPurchaseVouchers = (list = [], ctx) =>
   list.map((row) => {
     const id = pick(row, "id", "invoice_id");
@@ -317,15 +327,25 @@ export const buildPurchaseVouchers = (list = [], ctx) =>
       "";
 
     const taxable = num(pick(row, "total_taxable_amount", "taxable_amount"));
-    const postedGst = num(
-      pick(row, "total_igst_amount", "igst_amount", "total_gst_amount"),
+    const postedGst = purchaseGstOf(
+      row,
+      ["total_sgst", "sgst_amount"],
+      ["total_cgst", "cgst_amount"],
+      ["total_igst_amount", "igst_amount"],
+      ["total_gst_amount"],
     );
     const grand = num(pick(row, "grand_total", "total_amount", "invoice_amount"));
 
     const rawItems = row.items || row.invoice_items || [];
     const items = rawItems.map((it, idx) => {
       const lineTaxable = num(pick(it, "taxable_amount"));
-      const lineGst = num(pick(it, "igst_amount", "gst_amount"));
+      const lineGst = purchaseGstOf(
+        it,
+        ["sgst_amount"],
+        ["cgst_amount"],
+        ["igst_amount"],
+        ["gst_amount"],
+      );
       return {
         key: `${id}-${idx}`,
         product: pick(it, "item_name", "product_name", "product") || "-",

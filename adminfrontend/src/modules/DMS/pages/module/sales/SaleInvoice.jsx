@@ -39,8 +39,10 @@ import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
 
 import { exportToExcel } from "../../../../../utils/exportToExcel";
+import { balanceCgstSgst } from "../../../../../utils/gstSplit";
 import {
   getNextSaleInvoiceNumber,
+  getLrForVehicle,
   getSaleInvoiceCustomers,
   getSaleInvoicePlants,
   getSaleInvoiceBrokers,
@@ -337,6 +339,20 @@ export default function SaleInvoice() {
   // Masters used only by the Direct form
   const [vehicleMasterList, setVehicleMasterList] = useState([]);
   const [transportList, setTransportList] = useState([]);
+  // Transport Name list: the transports used on most sale invoices come first, the rest keep the master's order
+  const transportsByUse = useMemo(() => {
+    const norm = (s) => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();
+    const nameOf = (t) => t.registered_name || t.name || t.transport_name || "";
+    const used = new Map();
+    invoices.forEach((inv) => {
+      const key = norm(inv.transport_name);
+      if (key) used.set(key, (used.get(key) || 0) + 1);
+    });
+    return transportList
+      .map((t, i) => ({ t, i, n: used.get(norm(nameOf(t))) || 0 }))
+      .sort((a, b) => b.n - a.n || a.i - b.i)
+      .map((x) => x.t);
+  }, [transportList, invoices]);
   const [productList, setProductList] = useState([]);
 
   // Form field focus and navigation refs
@@ -350,6 +366,9 @@ export default function SaleInvoice() {
   const lrNoRef = useRef(null);
   // Direct form: the LR No filled in from the plant's supplier (so it is only replaced while untouched)
   const autoLrNoRef = useRef("");
+  // Direct form: the LR No taken from the purchase that brought the vehicle (it is the user's to change)
+  const lrFromPurchaseRef = useRef("");
+  const lrLookupSeqRef = useRef(0);
   // Direct form (new invoice): the Physical Stock the item Qty is checked against. `loaded` is false until it is read.
   const stockRef = useRef({ loaded: false, items: [] });
 
@@ -710,6 +729,45 @@ export default function SaleInvoice() {
     form.setFieldsValue({ lr_no: prefix || undefined });
   };
 
+  // Direct form: once the Transport and the Vehicle are known, the LR No of the purchase that brought the vehicle
+  // (stock RECEIVED at In-Transit) is put in the LR No box. An LR No the user typed is never replaced.
+  const fillLrNoFromPurchase = async (vehicleNo, transportName) => {
+    if (!isDirect || editingId) return;
+    const vehicle = String(vehicleNo || "").trim();
+    const seq = ++lrLookupSeqRef.current;
+    let found = null;
+    if (vehicle) {
+      try {
+        const res = await getLrForVehicle(vehicle, transportName);
+        if (res?.found && res.lr_no) found = res;
+      } catch (err) {
+        console.error("Could not look up the LR No of the vehicle:", err);
+      }
+    }
+    if (seq !== lrLookupSeqRef.current) return; // another vehicle / transport was picked meanwhile
+    const cur = String(form.getFieldValue("lr_no") || "").trim();
+    if (found) {
+      const untouched = !cur || cur === autoLrNoRef.current || cur === lrFromPurchaseRef.current;
+      if (!untouched || cur === found.lr_no) return;
+      lrFromPurchaseRef.current = found.lr_no;
+      form.setFieldsValue({ lr_no: found.lr_no });
+      message.info(
+        `LR No ${found.lr_no} taken from the purchase received at In-Transit${
+          found.invoice_no ? ` (Invoice ${found.invoice_no})` : ""
+        }. You can change it.`,
+      );
+    } else if (lrFromPurchaseRef.current && cur === lrFromPurchaseRef.current) {
+      // this vehicle has no purchase LR: back to the plant's series
+      lrFromPurchaseRef.current = "";
+      const plant = plants.find(
+        (p) => String(p.id || p.plant_id || p.pk) === String(form.getFieldValue("plant_id")),
+      );
+      const prefix = String(plant?.lr_prefix || "").trim();
+      autoLrNoRef.current = prefix;
+      form.setFieldsValue({ lr_no: prefix || undefined });
+    }
+  };
+
   /* ---------------- PLANT CHANGE HANDLER ---------------- */
   const handlePlantChange = async (plantVal) => {
     const p = plants.find(
@@ -874,6 +932,7 @@ export default function SaleInvoice() {
   /* ---------------- DIRECT: VEHICLE (Vehicle Master) ---------------- */
   const handleDirectVehicleChange = (vehicleNo) => {
     form.setFieldsValue({ vehicle_no: vehicleNo || undefined });
+    fillLrNoFromPurchase(vehicleNo, form.getFieldValue("transport_name"));
     if (vehicleNo) goCustomer();
   };
 
@@ -1285,6 +1344,31 @@ export default function SaleInvoice() {
     recalculateAllTotals();
   };
 
+  // SGST / CGST / IGST typed by hand: the item total, the totals row and the grand total follow.
+  // CGST and SGST are the two halves of one GST amount, so changing one gives the rest to the other.
+  const handleTaxChange = (rowIndex, fieldName, val) => {
+    const items = form.getFieldValue("items") || [];
+    const item = items[rowIndex];
+    if (!item) return;
+
+    // the box being typed in keeps exactly what was typed (even while it is empty)
+    const updatedItem = { ...item, [fieldName]: val ?? null };
+    if (fieldName === "sgst_amount" || fieldName === "cgst_amount") {
+      Object.assign(updatedItem, balanceCgstSgst(item, fieldName, val));
+    }
+    const sgst = Number(updatedItem.sgst_amount || 0);
+    const cgst = Number(updatedItem.cgst_amount || 0);
+    const igst = Number(updatedItem.igst_amount || 0);
+    updatedItem.total_amount = Number(
+      (Number(updatedItem.taxable_amount || 0) + sgst + cgst + igst).toFixed(2),
+    );
+
+    const next = [...items];
+    next[rowIndex] = updatedItem;
+    form.setFieldsValue({ items: next });
+    recalculateAllTotals();
+  };
+
   const recalculateAllTotals = () => {
     const items = form.getFieldValue("items") || [];
 
@@ -1349,6 +1433,8 @@ export default function SaleInvoice() {
   const handleAddNew = async (mode = "with_flow") => {
     form.resetFields();
     autoLrNoRef.current = "";
+    lrFromPurchaseRef.current = "";
+    lrLookupSeqRef.current += 1;
     closeAllLists();
     setInvoiceMode(mode);
     if (mode === "direct") loadDirectMasters();
@@ -1425,6 +1511,8 @@ export default function SaleInvoice() {
   const handleEdit = async (record) => {
     form.resetFields();
     autoLrNoRef.current = "";
+    lrFromPurchaseRef.current = "";
+    lrLookupSeqRef.current += 1;
     // The stock is checked when an invoice is made, not when it is edited
     stockRef.current = { loaded: false, items: [] };
     setEditingId(record.id || record.sale_invoice_id);
@@ -2330,6 +2418,9 @@ export default function SaleInvoice() {
                         // typed box, so the vehicle of the other kind of transport is dropped
                         if (isOneTimeTransport(val) !== isOneTimeTransportSelected) {
                           form.setFieldsValue({ vehicle_no: undefined });
+                        } else if (form.getFieldValue("vehicle_no")) {
+                          // the transport changed under a vehicle that is already picked: look the LR No up again
+                          fillLrNoFromPurchase(form.getFieldValue("vehicle_no"), val);
                         }
                       }}
                       onSelect={(val) => goVehicle(isOneTimeTransport(val))}
@@ -2342,7 +2433,7 @@ export default function SaleInvoice() {
                         }
                       }}
                     >
-                      {transportList.map((t, idx) => {
+                      {transportsByUse.map((t, idx) => {
                         const tName =
                           t.registered_name || t.name || t.transport_name || "";
                         if (!tName) return null;
@@ -2381,6 +2472,9 @@ export default function SaleInvoice() {
                       maxLength={20}
                       className="font-semibold"
                       style={{ height: "38px", fontSize: "13px" }}
+                      onBlur={(e) =>
+                        fillLrNoFromPurchase(e.target.value, form.getFieldValue("transport_name"))
+                      }
                       onKeyDown={(e) => {
                         const typed = String(e.target.value || "").trim();
                         // Enter or Tab (once a number is typed) moves on to the Customer, its list open
@@ -3492,13 +3586,18 @@ export default function SaleInvoice() {
                             name={[field.name, "sgst_amount"]}
                             style={{ marginBottom: 0 }}
                           >
+                            {/* editable: the item total, the totals row and the grand total follow what is typed */}
                             <InputNumber
-                              disabled
+                              min={0}
                               controls={false}
-                              className="w-full bg-gray-50! text-center px-1 font-semibold"
+                              tabIndex={-1}
+                              className="w-full text-center px-1 font-semibold border-amber-300!"
                               precision={2}
                               placeholder="0.00"
                               style={{ height: "36px", fontSize: "13px" }}
+                              onChange={(val) =>
+                                handleTaxChange(field.name, "sgst_amount", val)
+                              }
                             />
                           </Form.Item>
                         </div>
@@ -3509,13 +3608,18 @@ export default function SaleInvoice() {
                             name={[field.name, "cgst_amount"]}
                             style={{ marginBottom: 0 }}
                           >
+                            {/* editable: the item total, the totals row and the grand total follow what is typed */}
                             <InputNumber
-                              disabled
+                              min={0}
                               controls={false}
-                              className="w-full bg-gray-50! text-center px-1 font-semibold"
+                              tabIndex={-1}
+                              className="w-full text-center px-1 font-semibold border-amber-300!"
                               precision={2}
                               placeholder="0.00"
                               style={{ height: "36px", fontSize: "13px" }}
+                              onChange={(val) =>
+                                handleTaxChange(field.name, "cgst_amount", val)
+                              }
                             />
                           </Form.Item>
                         </div>
@@ -3526,13 +3630,18 @@ export default function SaleInvoice() {
                             name={[field.name, "igst_amount"]}
                             style={{ marginBottom: 0 }}
                           >
+                            {/* editable: the item total, the totals row and the grand total follow what is typed */}
                             <InputNumber
-                              disabled
+                              min={0}
                               controls={false}
-                              className="w-full bg-gray-50! text-center px-1 font-semibold"
+                              tabIndex={-1}
+                              className="w-full text-center px-1 font-semibold border-amber-300!"
                               precision={2}
                               placeholder="0.00"
                               style={{ height: "36px", fontSize: "13px" }}
+                              onChange={(val) =>
+                                handleTaxChange(field.name, "igst_amount", val)
+                              }
                             />
                           </Form.Item>
                         </div>
