@@ -182,6 +182,7 @@ export default function StockInTransit() {
   const [batchDepo, setBatchDepo] = useState(null);
   const [batchAtOpen, setBatchAtOpen] = useState(false);
   const [batchDepoOpen, setBatchDepoOpen] = useState(false);
+  const batchDateRef = useRef(null);
   const batchAtRef = useRef(null);
   const batchPlaceRef = useRef(null);
   const batchDepoRef = useRef(null);
@@ -2075,6 +2076,12 @@ export default function StockInTransit() {
                 cancelButtonProps={{ disabled: batchReceiving }}
                 onOk={() => handleBatchReceiveInvoices(batchReceiveDate)}
                 onCancel={() => !batchReceiving && setBatchDateOpen(false)}
+                // The cursor goes to Stock Received On once the modal has opened (its animation done): the date, today's
+                // by default, is highlighted, so a typed date replaces it. An autoFocus on the box is lost to the modal
+                // itself, which takes the focus while it is opening.
+                afterOpenChange={(opened) => {
+                  if (opened) batchDateRef.current?.focus();
+                }}
               >
                 <div className="mb-3 text-sm text-gray-700">
                   {getBatchInvoicesToReceive().length} invoice(s) will be marked as
@@ -2084,7 +2091,7 @@ export default function StockInTransit() {
                   Stock Received On
                 </div>
                 <AppDatePicker
-                  autoFocus
+                  ref={batchDateRef}
                   className="w-full border-amber-400!"
                   value={batchReceiveDate}
                   onChange={(d) => setBatchReceiveDate(d)}
