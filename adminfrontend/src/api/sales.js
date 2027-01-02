@@ -454,6 +454,15 @@ export const getLrForVehicle = async (vehicleNo, transportName) => {
   return res.data;
 };
 
+// The brokers a customer was invoiced through before, most repeated first: [{ broker_id, count, last_used }]
+export const getCustomerBrokers = async (customerId) => {
+  const { currentOrgId } = useSessionStore.getState();
+  const res = await api.get("/sales/invoices/customer-brokers/", {
+    params: { organisation: currentOrgId, customer_id: customerId },
+  });
+  return Array.isArray(res.data) ? res.data : [];
+};
+
 export const getSaleInvoiceIntransitVehicles = async (params = {}) => {
   const { currentOrgId } = useSessionStore.getState();
   const queryParams = typeof params === "object" ? params : { customer_id: params };

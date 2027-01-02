@@ -296,6 +296,11 @@ export default function PurchaseInvoice() {
   const [openRateIdx, setOpenRateIdx] = useState(null);
   // Transport Name list: opened by code when the cursor arrives from LR Date
   const [transportOpen, setTransportOpen] = useState(false);
+  // Despatch From / Ship To lists (By Contract): opened by code when the cursor leaves the items
+  const dispatchFromRef = useRef(null);
+  const shipToRef = useRef(null);
+  const [dispatchFromOpen, setDispatchFromOpen] = useState(false);
+  const [shipToOpen, setShipToOpen] = useState(false);
 
   // Form field focus and navigation refs
   const lrNoRef = useRef(null);
@@ -1750,6 +1755,29 @@ export default function PurchaseInvoice() {
         message.destroy("load_item_rates");
       }
     }
+  };
+
+  // The waiting blank item row (By Contract): the last row, after the first one, with no item picked
+  const isWaitingBlankRow = (rowIdx) => {
+    if (invoiceCreationMode !== "by_contract" || rowIdx < 1) return false;
+    const rows = form.getFieldValue("items") || [];
+    return rowIdx === rows.length - 1 && !rows[rowIdx]?.item_name;
+  };
+
+  // Items done: on to the Despatch / Ship To section - its Ship To list, or the Despatch From when that is still empty
+  const goDispatchSection = () => {
+    setOpenItemIdx(null);
+    setOpenRateIdx(null);
+    const fromEmpty = !String(form.getFieldValue("dispatch_from") || "").trim();
+    setTimeout(() => {
+      if (fromEmpty) {
+        dispatchFromRef.current?.focus();
+        setDispatchFromOpen(true);
+      } else {
+        shipToRef.current?.focus();
+        setShipToOpen(true);
+      }
+    }, 80);
   };
 
   // Handler to add a new empty item row in 'By Contract' mode
@@ -3759,7 +3787,22 @@ export default function PurchaseInvoice() {
                           }}
                         >
                           {/* 1. Item Name */}
-                          <div>
+                          {/* Tab on the waiting blank row (its Item list open, nothing picked) skips the row and goes on to the
+                              Despatch / Ship To section. It is caught here, in the capture phase, because the list itself would
+                              take the Tab as "pick the highlighted item" before the Select's own onKeyDown ever runs. */}
+                          <div
+                            onKeyDownCapture={(e) => {
+                              if (
+                                e.key === "Tab" &&
+                                !e.shiftKey &&
+                                isWaitingBlankRow(field.name)
+                              ) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                goDispatchSection();
+                              }
+                            }}
+                          >
                             {invoiceCreationMode === "by_contract" ? (
                               <Form.Item
                                 name={[field.name, "item_name"]}
@@ -4037,7 +4080,7 @@ export default function PurchaseInvoice() {
                               }
                               popupMatchSelectWidth={false}
                               dropdownStyle={{
-                                minWidth: 650,
+                                minWidth: 720,
                                 borderRadius: 8,
                                 padding: 4,
                               }}
@@ -4054,7 +4097,7 @@ export default function PurchaseInvoice() {
                                     style={{
                                       display: "grid",
                                       gridTemplateColumns:
-                                        "1.2fr 1fr 1fr 0.8fr 1fr 0.8fr 1fr",
+                                        "1.9fr 1fr 1fr 0.8fr 1fr 0.8fr 1fr",
                                       gap: "8px",
                                       padding: "8px 12px",
                                       background: "#FEF3C7",
@@ -4083,7 +4126,7 @@ export default function PurchaseInvoice() {
                                         borderTop: "1px solid #FECDD3",
                                       }}
                                     >
-                                      Pink row = this contract is already expired
+                                      Red row = this contract is already expired
                                     </div>
                                   )}
                                 </div>
@@ -4109,7 +4152,7 @@ export default function PurchaseInvoice() {
                                     style={{
                                       display: "grid",
                                       gridTemplateColumns:
-                                        "1.2fr 1fr 1fr 0.8fr 1fr 0.8fr 1fr",
+                                        "1.9fr 1fr 1fr 0.8fr 1fr 0.8fr 1fr",
                                       gap: "8px",
                                       fontSize: "12px",
                                       padding: "4px 0",
@@ -4119,6 +4162,9 @@ export default function PurchaseInvoice() {
                                   >
                                     <span className="font-semibold text-amber-900">
                                       {r.souda_no}
+                                      {r.is_expired ? (
+                                        <span className="rate-expired-tag">Expired</span>
+                                      ) : null}
                                     </span>
                                     <span>{fmtDate(r.souda_date)}</span>
                                     <span>{r.souda_qty}</span>
@@ -4574,11 +4620,14 @@ export default function PurchaseInvoice() {
                 >
                   {invoiceCreationMode === "by_contract" ? (
                     <Select
+                      ref={dispatchFromRef}
                       showSearch
                       allowClear
                       placeholder="Select Despatch From"
                       className="text-xs"
                       options={dispatchFromOptions.map((v) => ({ value: v, label: v }))}
+                      open={dispatchFromOpen}
+                      onOpenChange={setDispatchFromOpen}
                       onChange={handleDispatchFromChange}
                     />
                   ) : (
@@ -4609,11 +4658,14 @@ export default function PurchaseInvoice() {
                 >
                   {invoiceCreationMode === "by_contract" ? (
                     <Select
+                      ref={shipToRef}
                       showSearch
                       allowClear
                       placeholder="Select Ship To"
                       className="text-xs"
                       options={dispatchToOptions.map((v) => ({ value: v, label: v }))}
+                      open={shipToOpen}
+                      onOpenChange={setShipToOpen}
                       onChange={handleDispatchToChange}
                     />
                   ) : (
