@@ -273,6 +273,12 @@ const contractTaxableRate = (ci) => {
     : Number(contractRate.toFixed(2));
 };
 
+// Rate list (Direct): what tells one contract's rate from another's. It is the value of every option, never the rate
+// itself: two contracts can have the same rate (an expired one and its renewal, say), and antd finds the clicked option
+// by its value, so with the rate as the value a click on one could pick the other.
+const saleRateOptionId = (ci) =>
+  String(ci.sale_contract_item_id || ci.id || `${ci.souda_no}_${ci.rate}`);
+
 // Weight of one unit in Kg from the Item Master (the grams figure is more exact when both agree)
 const productWeightKg = (product, kind) => {
   const kg = Number(product?.[`${kind}_weight`] || 0);
@@ -1000,6 +1006,7 @@ export default function SaleInvoice() {
       sale_contract_id: undefined,
       sale_contract_uuid: undefined,
       sale_contract_item_id: undefined,
+      rate_contract_item: undefined,
       souda_no: undefined,
       actual_qty: undefined,
       product_id: prod?.id,
@@ -1029,11 +1036,32 @@ export default function SaleInvoice() {
   const rowNeeded = (getFieldValue, rowIdx) =>
     !(isDirect && rowIdx > 0 && !getFieldValue(["items", rowIdx, "item_name"]));
 
+  // An expired contract clicked in a Rate list: nothing is taken from it, the user is told what to do and the list
+  // stays open for another pick
+  const expiredPickAtRef = useRef(0);
+  const warnExpiredContract = (ci) => {
+    expiredPickAtRef.current = Date.now();
+    message.warning({
+      key: "expired_contract_rate",
+      duration: 5,
+      content: `Contract ${ci?.souda_no || ""} expired${ci?.valid_till ? ` on ${ci.valid_till}` : ""}. Please extend the date of this contract - its rate cannot be used.`,
+    });
+  };
+
   // A contract rate picked from a row's Rate list
   const pickContractRate = (rowIdx, ci) => {
     const items = [...(form.getFieldValue("items") || [])];
     if (!items[rowIdx] || !ci) return;
-    items[rowIdx] = { ...items[rowIdx], rate: contractTaxableRate(ci) };
+    if (ci.is_expired) {
+      warnExpiredContract(ci);
+      return;
+    }
+    // rate_contract_item only tells the Rate list which contract is the picked one (it is not sent to the server)
+    items[rowIdx] = {
+      ...items[rowIdx],
+      rate: contractTaxableRate(ci),
+      rate_contract_item: saleRateOptionId(ci),
+    };
     form.setFieldsValue({ items });
     handleItemFieldChange(rowIdx);
     const opened = addBlankItemRow(rowIdx);
@@ -3405,6 +3433,25 @@ export default function SaleInvoice() {
                                       message: "Rate",
                                     }),
                                   ]}
+                                  // The row keeps the rate (a number), the list works with the contract: the option shown as
+                                  // picked is the contract this row's rate came from, and a click hands over that rate.
+                                  getValueProps={(rate) => {
+                                    const pickedId = form.getFieldValue(["items", field.name, "rate_contract_item"]);
+                                    const picked = pickedId
+                                      ? contractRates.find((c) => saleRateOptionId(c) === String(pickedId))
+                                      : null;
+                                    // null (not undefined) when there is no rate: an undefined value makes the Select keep the
+                                    // clicked option by itself, and an expired contract's rate would show up in the box
+                                    return { value: picked ? saleRateOptionId(picked) : (rate ?? null) };
+                                  }}
+                                  // an expired contract gives nothing: the row keeps the rate it had (pickContractRate shows the message)
+                                  getValueFromEvent={(val, option) =>
+                                    option?.data?.is_expired
+                                      ? form.getFieldValue(["items", field.name, "rate"])
+                                      : option?.data
+                                        ? contractTaxableRate(option.data)
+                                        : val
+                                  }
                                 >
                                   {contractRates.length ? (
                                     <Select
@@ -3412,9 +3459,11 @@ export default function SaleInvoice() {
                                         (itemRateRefs.current[field.name] = el)
                                       }
                                       open={openRateIdx === field.name}
-                                      onOpenChange={(o) =>
-                                        setOpenRateIdx(o ? field.name : null)
-                                      }
+                                      onOpenChange={(o) => {
+                                        // a click on an expired contract keeps the list open, to pick another contract
+                                        if (!o && Date.now() - expiredPickAtRef.current < 400) return;
+                                        setOpenRateIdx(o ? field.name : null);
+                                      }}
                                       placeholder="Select Rate"
                                       frequentFirst={false} // oldest contract first
                                       className="w-full font-bold"
@@ -3475,8 +3524,8 @@ export default function SaleInvoice() {
                                     >
                                       {contractRates.map((ci) => (
                                         <Option
-                                          key={ci.sale_contract_item_id}
-                                          value={contractTaxableRate(ci)}
+                                          key={saleRateOptionId(ci)}
+                                          value={saleRateOptionId(ci)}
                                           label={`₹${contractTaxableRate(ci).toFixed(2)}`}
                                           data={ci}
                                           className={

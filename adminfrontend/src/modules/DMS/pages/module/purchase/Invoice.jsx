@@ -102,6 +102,12 @@ const fmtDate = (d) => {
   return parsed ? parsed.format("DD-MM-YYYY") : "-";
 };
 
+// Rate list (By Contract): what tells one contract's rate from another's. It is the value of every option, never the
+// rate itself: two contracts can have the same rate, and antd finds the clicked option by its value, so a rate as the
+// value made a click on one contract pick the other one.
+const rateOptionId = (r) =>
+  String(r.purchase_contract_item_id || `${r.souda_no}_${r.rate}`);
+
 // Payment due days of a supplier (Supplier Master "Due Days Limit"); a supplier without one keeps the old 10 days
 const DEFAULT_DUE_DAYS = 10;
 const dueDaysOfSupplier = (supplier) => {
@@ -343,6 +349,8 @@ export default function PurchaseInvoice() {
   const invoiceDateRef = useRef(null);
   const paymentDueDateRef = useRef(null);
   const rateSelectRefs = useRef([]);
+  // When an expired contract was last clicked in a Rate list (that list is then kept open for another pick)
+  const expiredPickAtRef = useRef(0);
   // Item Master by product id (for the weights), loaded when an invoice form is opened
   const productMasterRef = useRef(Promise.resolve(new Map()));
 
@@ -1432,9 +1440,24 @@ export default function PurchaseInvoice() {
     recalculateGrandTotals(updated);
   };
 
+  // An expired contract clicked in a Rate list: nothing is taken from it, and the user is told what to do
+  const warnExpiredContract = (rateOption) => {
+    expiredPickAtRef.current = Date.now();
+    const till = rateOption?.valid_till ? ` on ${fmtDate(rateOption.valid_till)}` : "";
+    message.warning({
+      key: "expired_contract_rate",
+      duration: 5,
+      content: `Contract ${rateOption?.souda_no || ""} expired${till}. Please extend the date of this contract - its rate cannot be used.`,
+    });
+  };
+
   const handleRateChange = (index, rate, rateOption) => {
     const items = form.getFieldValue("items") || [];
     if (!items[index] || !rateOption) return;
+    if (rateOption.is_expired) {
+      warnExpiredContract(rateOption);
+      return;
+    }
 
     const currentItem = items[index];
     const invQty = Number(
@@ -3774,6 +3797,19 @@ export default function PurchaseInvoice() {
                         soudaRatesMap[itemName] ||
                         soudaRatesMap[field.name] ||
                         [];
+                      // the contract (item) this row's rate was picked from: the Rate list shows exactly that one
+                      const rowContractItemId = form.getFieldValue([
+                        "items",
+                        field.name,
+                        "purchase_contract_item",
+                      ]);
+                      const pickedRateOption = rowContractItemId
+                        ? availableRates.find(
+                            (r) =>
+                              String(r.purchase_contract_item_id) ===
+                              String(rowContractItemId),
+                          )
+                        : null;
 
                       return (
                         <div
@@ -4058,15 +4094,32 @@ export default function PurchaseInvoice() {
                             name={[field.name, "rate"]}
                             style={{ marginBottom: 0 }}
                             rules={[{ required: true, message: "Select rate" }]}
+                            // The row keeps the rate (a number), the list works with the contract item: the option shown as
+                            // picked is the contract this row was linked to, and a click hands over that option's rate.
+                            // (null, not undefined, when there is no rate: an undefined value makes the Select keep the
+                            // clicked option by itself, and an expired contract's rate would show up in the box)
+                            getValueProps={(rate) => ({
+                              value: pickedRateOption
+                                ? rateOptionId(pickedRateOption)
+                                : (rate ?? null),
+                            })}
+                            // an expired contract gives nothing: the row keeps the rate it had (handleRateChange shows the message)
+                            getValueFromEvent={(val, option) =>
+                              option?.data?.is_expired
+                                ? form.getFieldValue(["items", field.name, "rate"])
+                                : (option?.data?.rate ?? val)
+                            }
                           >
                             <Select
                               ref={(el) =>
                                 (rateSelectRefs.current[field.name] = el)
                               }
                               open={openRateIdx === field.name}
-                              onDropdownVisibleChange={(open) =>
-                                setOpenRateIdx(open ? field.name : null)
-                              }
+                              onDropdownVisibleChange={(open) => {
+                                // a click on an expired contract keeps the list open, to pick another contract
+                                if (!open && Date.now() - expiredPickAtRef.current < 400) return;
+                                setOpenRateIdx(open ? field.name : null);
+                              }}
                               placeholder="Select Rate"
                               frequentFirst={false} // oldest contract first
                               className="w-full font-bold text-xs"
@@ -4134,11 +4187,8 @@ export default function PurchaseInvoice() {
                             >
                               {availableRates.map((r) => (
                                 <Option
-                                  key={
-                                    r.purchase_contract_item_id ||
-                                    `${r.souda_no}_${r.rate}`
-                                  }
-                                  value={r.rate}
+                                  key={rateOptionId(r)}
+                                  value={rateOptionId(r)}
                                   label={`₹${Number(r.rate || 0).toFixed(2)}`}
                                   data={r}
                                   className={r.is_expired ? "rate-option-expired" : undefined}
