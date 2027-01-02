@@ -152,6 +152,8 @@ export default function PurchaseSouda() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchText, setSearchText] = useState("");
+  // All / Used / Unused: a contract is Used when no quantity is left on any of its items
+  const [usageFilter, setUsageFilter] = useState("all");
   const contractDateRef = useRef(null);
   const validFromRef = useRef(null);
   const validToRef = useRef(null);
@@ -212,21 +214,18 @@ export default function PurchaseSouda() {
     }
   };
 
-  // search (simple)
-  const handleSearch = (value) => {
-    setSearchText(value);
+  // search: only the rows shown change, the list itself is kept (a backspace brings the rows back)
+  const handleSearch = (value) => setSearchText(value);
 
-    if (!value) {
-      fetchPurchaseContracts();
-      return;
-    }
-
-    const filtered = data.filter((item) =>
-      JSON.stringify(item).toLowerCase().includes(value.toLowerCase()),
-    );
-
-    setData(filtered);
-  };
+  // the rows shown: the search together with the Used / Unused / All filter
+  const visibleData = useMemo(() => {
+    const text = searchText.trim().toLowerCase();
+    return data.filter((row) => {
+      if (usageFilter === "used" && row.usageStatus !== "Used") return false;
+      if (usageFilter === "unused" && row.usageStatus === "Used") return false; // a contract just made has no usage yet: Unused
+      return !text || JSON.stringify(row).toLowerCase().includes(text);
+    });
+  }, [data, searchText, usageFilter]);
 
   const extractTrailingNumber = (str) => {
     if (!str) return 0;
@@ -276,6 +275,9 @@ export default function PurchaseSouda() {
         to_date: item.to_date,
         from_date: item.from_date,
         status: item.status,
+        usageStatus: item.usage_status,
+        usedQty: Number(item.used_qty || 0),
+        remainingQty: Number(item.remaining_qty || 0),
       }));
 
       // Sort descending by souda_number (e.g. SDA_002 on top, SDA_001 on bottom)
@@ -1755,10 +1757,25 @@ export default function PurchaseSouda() {
             value={searchText}
             onChange={(e) => handleSearch(e.target.value)}
           />
+          <Select
+            value={usageFilter}
+            onChange={setUsageFilter}
+            frequentFirst={false}
+            className="w-44!"
+            options={[
+              { value: "all", label: "All (Used + Unused)" },
+              { value: "used", label: "Used (no qty left)" },
+              { value: "unused", label: "Unused (qty left)" },
+            ]}
+          />
           <Button
             icon={<FilterOutlined />}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
-            onClick={() => handleSearch("")}
+            onClick={() => {
+              setSearchText("");
+              setUsageFilter("all");
+              fetchPurchaseContracts();
+            }}
           >
             Reset
           </Button>
@@ -1823,7 +1840,7 @@ export default function PurchaseSouda() {
         </h2>
         <Table
           columns={columns}
-          dataSource={data}
+          dataSource={visibleData}
           loading={loading}
           pagination={false}
           rowKey="key"

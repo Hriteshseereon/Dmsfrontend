@@ -43,6 +43,7 @@ import { balanceCgstSgst } from "../../../../../utils/gstSplit";
 import {
   getNextSaleInvoiceNumber,
   getLrForVehicle,
+  getCustomerBrokers,
   getSaleInvoiceCustomers,
   getSaleInvoicePlants,
   getSaleInvoiceBrokers,
@@ -316,6 +317,37 @@ export default function SaleInvoice() {
   const [availableBrokers, setAvailableBrokers] = useState([]);
   const [contractItems, setContractItems] = useState([]);
 
+  // The brokers this customer was invoiced through before: { brokerId: position } (0 = the most repeated one).
+  // The Broker list shows them first, in that order.
+  const [brokerUsage, setBrokerUsage] = useState({});
+  const brokerUsageSeqRef = useRef(0);
+  const loadBrokerUsage = async (customerId) => {
+    const seq = ++brokerUsageSeqRef.current;
+    setBrokerUsage({});
+    if (!customerId) return;
+    try {
+      const rows = await getCustomerBrokers(customerId);
+      if (seq !== brokerUsageSeqRef.current) return; // another customer was picked meanwhile
+      const usage = {};
+      rows.forEach((r, i) => {
+        usage[String(r.broker_id)] = i;
+      });
+      setBrokerUsage(usage);
+    } catch (err) {
+      console.error("Could not read the brokers of the customer:", err);
+    }
+  };
+  // The Broker list of the form: the customer's own brokers (most repeated first), then the rest as they were
+  const brokerOptions = useMemo(() => {
+    const list = availableBrokers.length > 0 ? availableBrokers : brokers;
+    const rankOf = (b) => brokerUsage[String(b.id || b.broker_id || b.pk)];
+    if (!Object.keys(brokerUsage).length) return list;
+    return list
+      .map((b, i) => ({ b, i, r: rankOf(b) }))
+      .sort((x, y) => (x.r ?? Infinity) - (y.r ?? Infinity) || x.i - y.i)
+      .map((x) => x.b);
+  }, [availableBrokers, brokers, brokerUsage]);
+
   // Selected Customer metadata
   const [selectedCustomerGst, setSelectedCustomerGst] = useState("");
 
@@ -434,6 +466,19 @@ export default function SaleInvoice() {
     }, 60);
   const goDispatchFrom = () => goTo(dispatchFromRef, setDispatchFromOpen);
   const goShipTo = () => goTo(shipToRef, setShipToOpen);
+  // The waiting blank item row (Direct): the last row, after the first one, with no item picked
+  const isWaitingBlankRow = (rowIdx) => {
+    if (!isDirect || rowIdx < 1) return false;
+    const rows = form.getFieldValue("items") || [];
+    return rowIdx === rows.length - 1 && !rows[rowIdx]?.item_name;
+  };
+  // Items done: on to the Despatch / Ship To section - its Ship To list, or the Despatch From when that is still empty
+  const goDispatchSection = () => {
+    setItemOpenIdx(null);
+    setOpenRateIdx(null);
+    if (String(form.getFieldValue("dispatch_from") || "").trim()) goShipTo();
+    else goDispatchFrom();
+  };
   const goDistance = () => goTo(distanceKmRef);
   const closeAllLists = () => {
     setItemOpenIdx(null);
@@ -1030,6 +1075,8 @@ export default function SaleInvoice() {
       "";
 
     setSelectedCustomerGst(custGst);
+    // the brokers this customer used before go to the top of the Broker list
+    loadBrokerUsage(customerId);
 
     form.setFieldsValue({
       customer_id: customerId,
@@ -1445,6 +1492,7 @@ export default function SaleInvoice() {
     setAvailableCustomers([]);
     setAvailableBrokers([]);
     setContractItems([]);
+    loadBrokerUsage(null); // no customer yet
 
     // Direct form: the stock the item Qty is checked against (read again when the invoice is saved)
     stockRef.current = { loaded: false, items: [] };
@@ -1524,6 +1572,7 @@ export default function SaleInvoice() {
     const custGst = record.customer_gst || "";
     const vehNo = record.vehicle_no || record.vehicle_number;
     setSelectedCustomerGst(custGst);
+    loadBrokerUsage(custId);
 
     // An invoice whose items are not tied to any sale contract was made with the Direct form
     const editDirect = !(record.items || []).some(
@@ -2649,6 +2698,9 @@ export default function SaleInvoice() {
                     placeholder="Select Broker"
                     showSearch
                     allowClear
+                    // once the customer has broker history its own order rules (most repeated first);
+                    // a customer without any keeps the usual per-browser "most used" order
+                    frequentFirst={Object.keys(brokerUsage).length === 0}
                     optionFilterProp="children"
                     className="font-semibold"
                     style={{ height: "38px" }}
@@ -2683,10 +2735,7 @@ export default function SaleInvoice() {
                       }
                     }}
                   >
-                    {(availableBrokers.length > 0
-                      ? availableBrokers
-                      : brokers
-                    ).map((b, idx) => {
+                    {brokerOptions.map((b, idx) => {
                       const bId = b.id || b.broker_id || b.pk || idx;
                       const bName =
                         b.name ||
@@ -2694,7 +2743,16 @@ export default function SaleInvoice() {
                         b.full_name ||
                         `Broker #${bId}`;
                       return (
-                        <Option key={bId} value={bId}>
+                        <Option
+                          key={bId}
+                          value={bId}
+                          // a broker this customer was invoiced through before carries the small star
+                          className={
+                            brokerUsage[String(bId)] !== undefined
+                              ? "dms-frequent-option"
+                              : undefined
+                          }
+                        >
                           {bName}
                         </Option>
                       );
@@ -3057,7 +3115,18 @@ export default function SaleInvoice() {
                         }}
                       >
                         {/* 1. Item Name Dropdown */}
-                        <div>
+                        {/* Tab on the waiting blank row (its Item list open, nothing picked) skips the row and goes on to the
+                            Despatch / Ship To section. It is caught here, in the capture phase, because the list itself would
+                            take the Tab as "pick the highlighted item" before the Select's own onKeyDown ever runs. */}
+                        <div
+                          onKeyDownCapture={(e) => {
+                            if (e.key === "Tab" && !e.shiftKey && isWaitingBlankRow(field.name)) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              goDispatchSection();
+                            }
+                          }}
+                        >
                           <Form.Item
                             name={[field.name, "item_name"]}
                             style={{ marginBottom: 0 }}
@@ -3096,14 +3165,8 @@ export default function SaleInvoice() {
                                 if (e.key === "Enter") {
                                   e.preventDefault();
                                   // Direct: Enter on the waiting blank row (list closed, nothing picked) leaves the items
-                                  const row = form.getFieldValue(["items", field.name]);
-                                  if (
-                                    isDirect &&
-                                    field.name > 0 &&
-                                    itemOpenIdx !== field.name &&
-                                    !row?.item_name
-                                  ) {
-                                    goDispatchFrom();
+                                  if (itemOpenIdx !== field.name && isWaitingBlankRow(field.name)) {
+                                    goDispatchSection();
                                     return;
                                   }
                                   focusItemField(field.name, "qty");
@@ -3365,7 +3428,7 @@ export default function SaleInvoice() {
                                           : `₹${Number(value).toFixed(2)}`)
                                       }
                                       popupMatchSelectWidth={false}
-                                      dropdownStyle={{ minWidth: 760, borderRadius: 8, padding: 4 }}
+                                      dropdownStyle={{ minWidth: 820, borderRadius: 8, padding: 4 }}
                                       onChange={(val, option) =>
                                         pickContractRate(field.name, option?.data)
                                       }
@@ -3374,7 +3437,7 @@ export default function SaleInvoice() {
                                           <div
                                             style={{
                                               display: "grid",
-                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
+                                              gridTemplateColumns: "2fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
                                               gap: 8,
                                               padding: "8px 12px",
                                               background: "#FEF3C7",
@@ -3394,6 +3457,19 @@ export default function SaleInvoice() {
                                             <span>Rate</span>
                                           </div>
                                           {menu}
+                                          {ratesForRow(field.name).some((r) => r.is_expired) && (
+                                            <div
+                                              style={{
+                                                padding: "6px 12px",
+                                                fontSize: 11,
+                                                color: "#9F1239",
+                                                background: "#FFE4E6",
+                                                borderTop: "1px solid #FECDD3",
+                                              }}
+                                            >
+                                              Red row = this contract is already expired
+                                            </div>
+                                          )}
                                         </div>
                                       )}
                                     >
@@ -3403,22 +3479,34 @@ export default function SaleInvoice() {
                                           value={contractTaxableRate(ci)}
                                           label={`₹${contractTaxableRate(ci).toFixed(2)}`}
                                           data={ci}
-                                          className="contract-rate-row"
+                                          className={
+                                            ci.is_expired
+                                              ? "contract-rate-row rate-option-expired"
+                                              : "contract-rate-row"
+                                          }
+                                          title={
+                                            ci.is_expired
+                                              ? `Contract expired${ci.valid_till ? ` on ${ci.valid_till}` : ""}`
+                                              : undefined
+                                          }
                                         >
                                           <div
                                             style={{
                                               display: "grid",
-                                              gridTemplateColumns: "1.3fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
+                                              gridTemplateColumns: "2fr 1fr 0.9fr 0.8fr 0.9fr 0.9fr 1fr 1fr",
                                               gap: 8,
                                               fontSize: 12,
                                             }}
                                           >
                                             <span className="font-semibold text-amber-900">
                                               {ci.souda_no || "-"}
-                                              {ci.status && ci.status !== "Approved" ? (
+                                              {ci.status && ci.status !== "Approved" && ci.status !== "Expired" ? (
                                                 <span className="text-gray-400 font-normal">
                                                   {" "}({ci.status})
                                                 </span>
+                                              ) : null}
+                                              {ci.is_expired ? (
+                                                <span className="rate-expired-tag">Expired</span>
                                               ) : null}
                                             </span>
                                             <span>{ci.souda_date || "-"}</span>

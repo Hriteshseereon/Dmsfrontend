@@ -156,7 +156,10 @@ export default function SalesSouda() {
   const [viewForm] = Form.useForm();
   const [allSalesGroups, setAllSalesGroups] = useState([]);
   const [searchText, setSearchText] = useState("");
-  const [data, setData] = useState(salesSoudaJSONModified2.initialData);
+  // All / Used / Unused: a contract is Used when no quantity is left on any of its items
+  const [usageFilter, setUsageFilter] = useState("all");
+  // the seed object has no initialData: start with an empty list (the rows are filtered on every render)
+  const [data, setData] = useState(salesSoudaJSONModified2.initialData || []);
   const [selectedPlantId, setSelectedPlantId] = useState(null);
   const { currentOrgId } = useSessionStore.getState();
   const selectedFY = useSelectedFinancialYear();
@@ -517,6 +520,9 @@ export default function SalesSouda() {
         cgst: contract.cgst,
         igst: contract.igst,
         tcs_amount: contract.tcs_amount,
+        usageStatus: contract.usage_status,
+        usedQty: Number(contract.used_qty || 0),
+        remainingQty: Number(contract.remaining_qty || 0),
       }));
 
       // Sort descending by contract number's trailing digits (e.g. 002 on top, 001 on bottom)
@@ -627,24 +633,22 @@ export default function SalesSouda() {
     };
   };
 
-  const handleSearch = (value) => {
-    setSearchText(value);
+  // search: only the rows shown change, the list itself is kept (a backspace brings the rows back)
+  const handleSearch = (value) => setSearchText(value);
 
-    if (!value) {
-      fetchSalesContracts();
-      return;
-    }
-
-    const filtered = data.filter((item) =>
-      JSON.stringify(item).toLowerCase().includes(value.toLowerCase()),
-    );
-
-    setData(filtered);
-  };
+  // the rows shown: the search together with the Used / Unused / All filter
+  const visibleData = useMemo(() => {
+    const text = searchText.trim().toLowerCase();
+    return data.filter((row) => {
+      if (usageFilter === "used" && row.usageStatus !== "Used") return false;
+      if (usageFilter === "unused" && row.usageStatus === "Used") return false; // a contract just made has no usage yet: Unused
+      return !text || JSON.stringify(row).toLowerCase().includes(text);
+    });
+  }, [data, searchText, usageFilter]);
   const handleExport = () => {
     const exportData = [];
 
-    data.forEach((contract) => {
+    visibleData.forEach((contract) => {
       // Map through items to create a detailed row for each product
       if (contract.items && contract.items.length > 0) {
         contract.items.forEach((item, index) => {
@@ -2419,10 +2423,23 @@ export default function SalesSouda() {
             onChange={(e) => handleSearch(e.target.value)}
           />
 
+          <Select
+            value={usageFilter}
+            onChange={setUsageFilter}
+            frequentFirst={false}
+            className="w-44!"
+            options={[
+              { value: "all", label: "All (Used + Unused)" },
+              { value: "used", label: "Used (no qty left)" },
+              { value: "unused", label: "Unused (qty left)" },
+            ]}
+          />
+
           <Button
             icon={<FilterOutlined />}
             onClick={() => {
               setSearchText("");
+              setUsageFilter("all");
               fetchSalesContracts();
             }}
             className="border-amber-400! text-amber-700! hover:bg-amber-100!"
@@ -2487,7 +2504,7 @@ export default function SalesSouda() {
         </h2>
         <Table
           columns={columns}
-          dataSource={data}
+          dataSource={visibleData}
           loading={loading}
           // Paged like the Sale Invoice list: every contract row on one page made each render of this page slow
           pagination={{

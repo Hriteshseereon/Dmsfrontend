@@ -193,14 +193,63 @@
   box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.3) !important;
 }
 
-/* Purchase Invoice - rate list: a souda whose contract is already expired is shaded light pink.
-   !important: antd paints the hovered / selected option with its own background. */
-.ant-select-item-option.rate-option-expired {
-  background-color: #ffe4e6 !important;
+/* ------------------------
+   Dropdown lists: row colours (every Select / AutoComplete / Dropdown menu / Cascader / TreeSelect of the portal)
+   ------------------------
+   antd paints the row under the cursor with a barely visible grey (rgba(0,0,0,.04)). While a list is open:
+   - the row the keyboard cursor is on (antd also moves it to the row under the mouse) gets a light amber,
+   - the row under the mouse gets a deeper amber.
+   Change the two colours here, in one place. !important: antd writes its own row colours at the same specificity. */
+:root {
+  --dms-option-active-bg: #fef3c7; /* keyboard cursor */
+  --dms-option-hover-bg: #fde68a;  /* mouse over */
 }
-.ant-select-item-option.rate-option-expired.ant-select-item-option-active,
-.ant-select-item-option.rate-option-expired.ant-select-item-option-selected {
-  background-color: #fecdd3 !important;
+
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option-active:not(.ant-select-item-option-disabled),
+.ant-dropdown-menu .ant-dropdown-menu-item.ant-dropdown-menu-item-active:not(.ant-dropdown-menu-item-disabled),
+.ant-dropdown-menu .ant-dropdown-menu-submenu-title.ant-dropdown-menu-submenu-title-active,
+.ant-cascader-menu .ant-cascader-menu-item.ant-cascader-menu-item-active:not(.ant-cascader-menu-item-disabled) {
+  background-color: var(--dms-option-active-bg) !important;
+}
+
+.ant-select-dropdown .ant-select-item-option:not(.ant-select-item-option-disabled):hover,
+.ant-dropdown-menu .ant-dropdown-menu-item:not(.ant-dropdown-menu-item-disabled):hover,
+.ant-dropdown-menu .ant-dropdown-menu-submenu-title:hover,
+.ant-cascader-menu .ant-cascader-menu-item:not(.ant-cascader-menu-item-disabled):hover,
+.ant-select-tree .ant-select-tree-node-content-wrapper:hover,
+.ant-select-tree .ant-select-tree-treenode:hover .ant-select-tree-node-content-wrapper {
+  background-color: var(--dms-option-hover-bg) !important;
+}
+
+/* Rate lists (Purchase Invoice / Sale Invoice): a souda whose contract is already expired is a neon red row with an
+   EXPIRED tag beside its number. It keeps its colour while it is the row under the keyboard / the mouse (a little deeper). */
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option.rate-option-expired {
+  background-color: #ff2d55 !important;
+  box-shadow: inset 4px 0 0 #9b0026;
+}
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option.rate-option-expired,
+.ant-select-dropdown .ant-select-item-option.rate-option-expired * {
+  color: #fff !important;
+}
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option.rate-option-expired.ant-select-item-option-active,
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option.rate-option-expired.ant-select-item-option-selected,
+.ant-select-dropdown .ant-select-item-option.ant-select-item-option.rate-option-expired:hover {
+  background-color: #e0002f !important;
+}
+.ant-select-dropdown .rate-option-expired .rate-expired-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: #fff;
+  color: #d90429 !important;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
+  box-shadow: 0 0 6px rgba(255, 45, 85, 0.85);
 }
 
 /* ------------------------
